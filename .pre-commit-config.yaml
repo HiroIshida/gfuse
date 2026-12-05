@@ -6,4 +6,4 @@ repos:
         entry: clang-format -i
         language: python
         additional_dependencies: [clang-format==23.1.5]
-        files: ^(gfuse|tests)/.*\.(cpp|hpp)$
+        files: ^(gfuse|tests|example)/.*\.(cpp|hpp)$

@@ -1,0 +1,123 @@
+#include "gfuse/assembler.hpp"
+#include "gfuse/compiler.hpp"
+#include "gfuse/gfx1201.hpp"
+#include "tests/assembler_cases.hpp"
+
+#include <array>
+#include <iostream>
+#include <string_view>
+#include <type_traits>
+
+namespace {
+using namespace gfuse::amd;
+
+void require(bool value, const char* message) {
+  if (!value) {
+    throw std::runtime_error(message);
+  }
+}
+
+void bytes_and_registers() {
+  static_assert(
+      !std::is_invocable_v<decltype(&Assembler::v_add_f32), Assembler&, SReg, VReg, VReg>);
+  static_assert(
+      !std::is_invocable_v<decltype(&Assembler::v_add_f32), Assembler&, VReg, VReg, SReg>);
+  Assembler a;
+  a.v_add_f32(v6, v4, v5);
+  require(a.code() == std::vector<std::uint8_t>{4, 11, 12, 6}, "add should encode gfx1201 bytes");
+  auto snapshot = a.code();
+  a.s_endpgm();
+  require(a.code() == std::vector<std::uint8_t>{4, 11, 12, 6, 0, 0, 0xb0, 0xbf},
+          "instructions should append to the code buffer");
+  require(snapshot.size() == 4 && Assembler().code().empty(), "copied code should be independent");
+  require(v255.index() == 255 && s105.index() == 105,
+          "named registers should cover the full range");
+
+  Assembler combined;
+  std::vector<std::uint8_t> expected;
+  for (const auto& test : assembler_tests::cases) {
+    Assembler one;
+    test.emit(one);
+    require(!one.code().empty() && one.code().size() % 4 == 0, test.assembly);
+    expected.insert(expected.end(), one.code().begin(), one.code().end());
+    test.emit(combined);
+  }
+  require(combined.code() == expected, "encoding should not depend on preceding instructions");
+}
+
+void rejected_operands() {
+  Assembler a;
+  a.s_endpgm();
+  auto before = a.code();
+  auto rejects = [&](auto emit) {
+    try {
+      emit();
+    } catch (const std::logic_error&) {
+      require(a.code() == before, "rejected instructions must not leave partial bytes");
+      return;
+    }
+    throw std::runtime_error("invalid operand was accepted");
+  };
+  rejects([] { VReg(256); });
+  rejects([] { VReg(std::size_t{1} << 32); });
+  rejects([] { SReg(108); });
+  rejects([] { SReg(std::size_t{1} << 32); });
+  rejects([&] { a.v_mov_b32(v0, std::int64_t{1} << 32); });
+  rejects([&] { a.v_fma_f32(v4, 0x3eaaaaab, v5, 0x3eaaaaac); });
+  rejects([&] { a.s_load_b128(s1, s0); });
+  rejects([&] { a.s_load_b128(s104, s0); });
+  rejects([&] { a.s_load_b128(s0, s0, 2); });
+  rejects([&] { a.global_load_b64(v255, v0); });
+  rejects([&] { a.global_store_b32(v255, v0); });
+  rejects([&] { a.global_load_b32(v0, v2, 1 << 23); });
+  rejects([&] { a.s_wait_loadcnt(1 << 16); });
+  rejects([&] { a.s_wait_alu({.va_vcc = 2}); });
+  rejects([&] { a.s_delay_alu(Dependency::VALU_DEP_1, Dependency::NONE, 8); });
+  rejects([&] { a.vopd(v_dual_add_f32(v4, v6, v7), v_dual_mul_f32(v6, v8, v9)); });
+  rejects([&] { a.vopd(v_dual_add_f32(v4, v6, v7), v_dual_mul_f32(v5, v10, v9)); });
+}
+
+void compiler_uses_assembler() {
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input();
+  auto sum = dag.add(x, y);
+  auto result = dag.fma(sum, sum, dag.constant(3.25f));
+  auto program = gfuse::compile(dag, std::array{result});
+  Assembler expected;
+  expected.v_add_f32(v1, v0, v1);
+  expected.v_mov_b32(v0, 3.25);
+  expected.v_fma_f32(v0, v1, v1, v0);
+  require(gfuse::encode_gfx1201(program) == expected.code(),
+          "DAG compilation should use the same instruction encoding as the public assembler");
+  require(gfuse::encode_gfx1201(gfuse::compile(dag, {})).empty(),
+          "an empty DAG should emit no bytes");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    if (argc == 2 && std::string_view(argv[1]) == "--assembly") {
+      std::cout << ".text\n";
+      for (const auto& test : assembler_tests::cases) {
+        std::cout << test.assembly << '\n';
+      }
+      return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--binary") {
+      Assembler a;
+      for (const auto& test : assembler_tests::cases) {
+        test.emit(a);
+      }
+      std::cout.write(reinterpret_cast<const char*>(a.code().data()), a.code().size());
+      return 0;
+    }
+    bytes_and_registers();
+    rejected_operands();
+    compiler_uses_assembler();
+    std::cout << "assembler tests passed\n";
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

@@ -6,7 +6,41 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "gfuse/assembler.hpp"
+
 namespace gfuse {
+
+std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
+  if (program.register_count > 256) {
+    throw std::runtime_error("gfx1201 fragment exceeds 256 VGPRs; spilling is unsupported");
+  }
+  amd::Assembler assembler;
+  for (const auto& instruction : program.instructions) {
+    auto dst = amd::VReg(instruction.dst);
+    auto a = amd::VReg(instruction.src[0]);
+    auto b = amd::VReg(instruction.src[1]);
+    switch (instruction.op) {
+      case Op::constant:
+        assembler.v_mov_b32(dst, std::bit_cast<std::uint32_t>(instruction.immediate));
+        break;
+      case Op::add:
+        assembler.v_add_f32(dst, a, b);
+        break;
+      case Op::sub:
+        assembler.v_sub_f32(dst, a, b);
+        break;
+      case Op::mul:
+        assembler.v_mul_f32(dst, a, b);
+        break;
+      case Op::fma:
+        assembler.v_fma_f32(dst, a, b, amd::VReg(instruction.src[2]));
+        break;
+      default:
+        throw std::invalid_argument("expected an arithmetic instruction");
+    }
+  }
+  return assembler.code();
+}
 
 std::string emit_gfx1201(const Program& program) {
   if (program.register_count > 256) {
