@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: clang-format
+        name: clang-format
+        entry: clang-format -i
+        language: python
+        additional_dependencies: [clang-format==23.1.5]
+        files: ^(gfuse|tests)/.*\.(cpp|hpp)$

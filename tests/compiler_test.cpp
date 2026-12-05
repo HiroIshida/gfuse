@@ -1,0 +1,199 @@
+#include "gfuse/compiler.hpp"
+#include "gfuse/gfx1201.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace {
+
+void require(bool condition, const char* message) {
+  if (!condition) {
+    throw std::runtime_error(message);
+  }
+}
+
+template <typename Exception, typename F>
+void rejects(F function) {
+  try {
+    function();
+  } catch (const Exception&) {
+    return;
+  }
+  throw std::runtime_error("expected an exception");
+}
+
+std::vector<float> run(const gfuse::Program& program, std::span<const float> inputs) {
+  require(inputs.size() == program.inputs.size(), "wrong input count");
+  std::vector<float> registers(program.register_count);
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    registers.at(program.inputs[i].reg) = inputs[i];
+  }
+  for (const auto& instruction : program.instructions) {
+    auto source = [&](std::size_t i) { return registers.at(instruction.src[i]); };
+    float result;
+    switch (instruction.op) {
+      case gfuse::Op::constant:
+        result = instruction.immediate;
+        break;
+      case gfuse::Op::add:
+        result = source(0) + source(1);
+        break;
+      case gfuse::Op::sub:
+        result = source(0) - source(1);
+        break;
+      case gfuse::Op::mul:
+        result = source(0) * source(1);
+        break;
+      case gfuse::Op::fma:
+        result = std::fma(source(0), source(1), source(2));
+        break;
+      case gfuse::Op::input:
+        throw std::runtime_error("input should not produce an instruction");
+      default:
+        throw std::runtime_error("unknown operation");
+    }
+    registers.at(instruction.dst) = result;
+  }
+  std::vector<float> outputs;
+  for (auto reg : program.outputs) {
+    outputs.push_back(registers.at(reg));
+  }
+  return outputs;
+}
+
+void dfs_and_live_inputs() {
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input(), z = dag.input();
+  auto product = dag.mul(y, z);
+  auto sum = dag.add(x, y);
+  auto result = dag.sub(sum, product);
+  dag.add(dag.input(), dag.constant(99));
+  auto program = gfuse::compile(dag, std::array{result});
+
+  require(program.instructions.size() == 3, "only reachable operations should be scheduled");
+  require(program.instructions[0].op == gfuse::Op::add &&
+              program.instructions[1].op == gfuse::Op::mul &&
+              program.instructions[2].op == gfuse::Op::sub,
+          "DFS should follow operands, not node creation order");
+  require(program.inputs.size() == 3 && program.inputs[2].value == z,
+          "reachable inputs should retain their identity");
+  require(program.register_count == 3, "dead inputs should provide space for intermediates");
+  require(run(program, std::array{2.0f, 3.0f, 5.0f}) == std::vector{-10.0f},
+          "an input reached late in DFS must remain intact");
+}
+
+void shared_values_and_outputs() {
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input();
+  auto sum = dag.add(x, y);
+  auto square = dag.mul(sum, sum);
+  auto result = dag.fma(square, sum, x);
+  auto program = gfuse::compile(dag, std::array{sum, result, sum, y});
+
+  require(program.instructions.size() == 3, "shared nodes should be evaluated once");
+  require(program.register_count == 4, "outputs and shared values should stay live");
+  require(run(program, std::array{2.0f, 3.0f}) == std::vector{5.0f, 127.0f, 5.0f, 3.0f},
+          "multiple outputs should survive subsequent instructions");
+}
+
+void last_use_reuse() {
+  gfuse::Dag dag;
+  auto value = dag.input();
+  for (int i = 0; i < 16; ++i) {
+    value = dag.add(value, value);
+  }
+  auto program = gfuse::compile(dag, std::array{value});
+  require(program.register_count == 1, "a chain should reuse one register");
+  require(run(program, std::array{1.0f}) == std::vector{65536.0f},
+          "repeated operands must be read before their register is reused");
+
+  gfuse::Dag fma;
+  auto x = fma.input();
+  auto result = fma.fma(x, x, x);
+  program = gfuse::compile(fma, std::array{result});
+  require(program.register_count == 1 && run(program, std::array{2.0f}) == std::vector{6.0f},
+          "all three FMA operands may share the destination register");
+}
+
+void constants_and_passthrough() {
+  gfuse::Dag dag;
+  auto input = dag.input();
+  constexpr std::array<std::uint32_t, 4> bits{0x80000000, 0x7fc01234, 0x7f800000, 0x40490fdb};
+  std::vector<gfuse::Value> outputs{input};
+  for (auto value : bits) {
+    outputs.push_back(dag.constant(std::bit_cast<float>(value)));
+  }
+  auto program = gfuse::compile(dag, outputs);
+  auto result = run(program, std::array{7.0f});
+  require(result[0] == 7, "a passthrough input should remain live");
+  for (std::size_t i = 0; i < bits.size(); ++i) {
+    require(std::bit_cast<std::uint32_t>(result[i + 1]) == bits[i],
+            "constant payloads should retain their bits");
+  }
+  require(gfuse::emit_gfx1201(program).find("0x80000000") != std::string::npos,
+          "assembly should preserve negative zero");
+
+  program = gfuse::compile(dag, std::array{input});
+  require(program.instructions.empty() && run(program, std::array{7.0f}) == std::vector{7.0f},
+          "a passthrough needs no instructions");
+  program = gfuse::compile(dag, {});
+  require(program.register_count == 0 && program.inputs.empty() && program.instructions.empty() &&
+              gfuse::emit_gfx1201(program).empty(),
+          "no outputs should require no work");
+}
+
+void invalid_values_and_register_limit() {
+  gfuse::Dag dag;
+  auto x = dag.input();
+  rejects<std::out_of_range>([&] { dag.add(x, gfuse::Value{1}); });
+  rejects<std::out_of_range>([&] { gfuse::compile(dag, std::array{gfuse::Value{1}}); });
+
+  std::vector<gfuse::Value> outputs{x};
+  for (int i = 1; i < 256; ++i) {
+    outputs.push_back(dag.constant(static_cast<float>(i)));
+  }
+  auto program = gfuse::compile(dag, outputs);
+  require(program.register_count == 256 &&
+              gfuse::emit_gfx1201(program).find("v255") != std::string::npos,
+          "the highest encodable VGPR should be usable");
+  outputs.push_back(dag.input());
+  rejects<std::runtime_error>([&] { gfuse::emit_gfx1201(gfuse::compile(dag, outputs)); });
+}
+
+gfuse::Program arithmetic() {
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input(), z = dag.input();
+  auto product = dag.mul(x, y);
+  auto sum = dag.add(product, dag.constant(3.25f));
+  auto result = dag.sub(dag.fma(sum, z, y), x);
+  return gfuse::compile(dag, std::array{result});
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    if (argc == 2 && std::string_view(argv[1]) == "--assembly") {
+      std::cout << ".text\n" << gfuse::emit_gfx1201(arithmetic()) << "s_endpgm\n";
+      return 0;
+    }
+    dfs_and_live_inputs();
+    shared_values_and_outputs();
+    last_use_reuse();
+    constants_and_passthrough();
+    invalid_values_and_register_limit();
+    require(run(arithmetic(), std::array{2.0f, 3.0f, 5.0f}) == std::vector{47.25f},
+            "each supported arithmetic operation should execute correctly");
+    std::cout << "gfuse tests passed\n";
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
