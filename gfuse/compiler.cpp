@@ -36,12 +36,14 @@ std::size_t arity(Op op) {
 }  // namespace
 
 Program compile(const Dag& dag, std::span<const Value> outputs) {
+  // Validate the requested outputs.
   for (auto output : outputs) {
     if (output.id >= dag.nodes_.size()) {
       throw std::out_of_range("output refers to an unknown DAG value");
     }
   }
 
+  // Order nodes so operands come first (post-order DFS); unreachable nodes are dropped.
   std::vector<bool> visited(dag.nodes_.size());
   std::vector<Value> order;
   auto visit = [&](auto&& self, Value value) -> void {
@@ -59,6 +61,7 @@ Program compile(const Dag& dag, std::span<const Value> outputs) {
     visit(visit, output);
   }
 
+  // Count the remaining uses of each value. Outputs get an extra use so they are never freed.
   std::vector<std::size_t> uses(dag.nodes_.size());
   for (auto value : order) {
     const auto& node = dag.nodes_[value.id];
@@ -70,6 +73,7 @@ Program compile(const Dag& dag, std::span<const Value> outputs) {
     ++uses[output.id];
   }
 
+  // Register allocator: reuse the most recently freed register, else take a new one.
   Program program;
   std::vector<std::size_t> registers(dag.nodes_.size());
   std::vector<std::size_t> free_registers;
@@ -90,6 +94,7 @@ Program compile(const Dag& dag, std::span<const Value> outputs) {
     }
   }
 
+  // Emit instructions in order, assigning registers as we go.
   for (auto value : order) {
     const auto& node = dag.nodes_[value.id];
     if (node.op == Op::input) {
@@ -99,6 +104,7 @@ Program compile(const Dag& dag, std::span<const Value> outputs) {
     for (std::size_t i = 0; i < arity(node.op); ++i) {
       auto source = node.operands[i];
       instruction.src[i] = registers[source.id];
+      // Free before allocating dst, so dst may reuse a source register.
       if (--uses[source.id] == 0) {
         free_registers.push_back(registers[source.id]);
       }
@@ -106,6 +112,7 @@ Program compile(const Dag& dag, std::span<const Value> outputs) {
     instruction.dst = registers[value.id] = allocate();
     program.instructions.push_back(instruction);
   }
+  // Report where each output ended up.
   for (auto output : outputs) {
     program.outputs.push_back(registers[output.id]);
   }
