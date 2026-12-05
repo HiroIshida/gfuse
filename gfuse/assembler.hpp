@@ -76,6 +76,7 @@ class Assembler {
   void s_wait_kmcnt(unsigned count);
   void s_wait_alu(AluWait wait = {});
   void s_delay_alu(Dependency first, Dependency second = Dependency::NONE, unsigned skip = 0);
+  void s_setpc_b64(SReg address);
   void s_endpgm();
   void vopd(DualInstruction x, DualInstruction y);
 

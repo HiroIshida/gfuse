@@ -67,6 +67,9 @@ void rejected_operands() {
   rejects([&] { a.s_load_b128(s1, s0); });
   rejects([&] { a.s_load_b128(s104, s0); });
   rejects([&] { a.s_load_b128(s0, s0, 2); });
+  rejects([&] { a.s_setpc_b64(s1); });
+  rejects([&] { a.s_setpc_b64(s105); });
+  rejects([&] { a.s_setpc_b64(null); });
   rejects([&] { a.global_load_b64(v255, v0); });
   rejects([&] { a.global_store_b32(v255, v0); });
   rejects([&] { a.global_load_b32(v0, v2, 1 << 23); });
@@ -93,6 +96,14 @@ void compiler_uses_assembler() {
           "an empty DAG should emit no bytes");
 }
 
+gfuse::Program collision_program() {
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input();
+  auto distance = dag.sqrt(dag.add(dag.mul(x, x), dag.mul(y, y)));
+  auto hit = dag.less_equal(dag.max(distance, dag.abs(x)), dag.constant(1));
+  return gfuse::compile(dag, std::array{dag.logical_or(hit, dag.less_equal(y, x))});
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -102,6 +113,7 @@ int main(int argc, char** argv) {
       for (const auto& test : assembler_tests::cases) {
         std::cout << test.assembly << '\n';
       }
+      std::cout << gfuse::emit_gfx1201(collision_program());
       return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--binary") {
@@ -110,6 +122,8 @@ int main(int argc, char** argv) {
         test.emit(a);
       }
       std::cout.write(reinterpret_cast<const char*>(a.code().data()), a.code().size());
+      auto code = gfuse::encode_gfx1201(collision_program());
+      std::cout.write(reinterpret_cast<const char*>(code.data()), code.size());
       return 0;
     }
     bytes_and_registers();

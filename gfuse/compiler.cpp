@@ -14,9 +14,21 @@ std::size_t arity(Op op) {
     case Op::add:
     case Op::sub:
     case Op::mul:
+    case Op::max:
+    case Op::le:
+    case Op::lt:
+    case Op::gt:
+    case Op::logical_or:
       return 2;
     case Op::fma:
+    case Op::fnma:
+    case Op::select:
+    case Op::select_zero_inf:
       return 3;
+    case Op::abs:
+    case Op::sqrt_hw:
+    case Op::bit_step:
+      return 1;
   }
   throw std::invalid_argument("unknown operation");
 }
@@ -117,6 +129,38 @@ Value Dag::mul(Value a, Value b) {
 }
 Value Dag::fma(Value a, Value b, Value c) {
   return append(Op::fma, {a, b, c});
+}
+
+Value Dag::max(Value a, Value b) {
+  return append(Op::max, {a, b});
+}
+Value Dag::abs(Value value) {
+  return append(Op::abs, {value});
+}
+Value Dag::less_equal(Value a, Value b) {
+  return append(Op::le, {a, b});
+}
+Value Dag::logical_or(Value a, Value b) {
+  return append(Op::logical_or, {a, b});
+}
+
+Value Dag::sqrt(Value value) {
+  if (value.id >= nodes_.size()) {
+    throw std::out_of_range("operand refers to an unknown DAG value");
+  }
+  // Hardware sqrt can be one ULP off, which changes collision tests at tangency.
+  auto small = append(Op::lt, {value, constant(0x1p-96f)});
+  auto x = append(Op::select, {small, mul(value, constant(0x1p32f)), value});
+  auto estimate = append(Op::sqrt_hw, {x});
+  auto below = append(Op::bit_step, {estimate}, -1);
+  auto above = append(Op::bit_step, {estimate}, 1);
+  auto low_error = append(Op::fnma, {below, estimate, x});
+  auto high_error = append(Op::fnma, {above, estimate, x});
+  auto zero = constant(0);
+  auto result = append(Op::select, {less_equal(low_error, zero), below, estimate});
+  result = append(Op::select, {append(Op::gt, {high_error, zero}), above, result});
+  result = append(Op::select, {small, mul(result, constant(0x1p-16f)), result});
+  return append(Op::select_zero_inf, {x, x, result});
 }
 
 Value Dag::append(Op op, std::initializer_list<Value> operands, float immediate) {

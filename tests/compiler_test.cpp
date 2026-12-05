@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -53,6 +54,42 @@ std::vector<float> run(const gfuse::Program& program, std::span<const float> inp
         break;
       case gfuse::Op::fma:
         result = std::fma(source(0), source(1), source(2));
+        break;
+      case gfuse::Op::fnma:
+        result = std::fma(-source(0), source(1), source(2));
+        break;
+      case gfuse::Op::abs:
+        result = std::abs(source(0));
+        break;
+      case gfuse::Op::max:
+        result = std::fmax(source(0), source(1));
+        break;
+      case gfuse::Op::sqrt_hw:
+        result = std::sqrt(source(0));
+        break;
+      case gfuse::Op::bit_step:
+        result = std::bit_cast<float>(std::bit_cast<std::uint32_t>(source(0)) +
+                                      static_cast<int>(instruction.immediate));
+        break;
+      case gfuse::Op::logical_or:
+        result = std::bit_cast<float>(std::bit_cast<std::uint32_t>(source(0)) |
+                                      std::bit_cast<std::uint32_t>(source(1)));
+        break;
+      case gfuse::Op::le:
+      case gfuse::Op::lt:
+      case gfuse::Op::gt: {
+        bool predicate = instruction.op == gfuse::Op::le   ? source(0) <= source(1)
+                         : instruction.op == gfuse::Op::lt ? source(0) < source(1)
+                                                           : source(0) > source(1);
+        result = std::bit_cast<float>(static_cast<std::uint32_t>(predicate));
+        break;
+      }
+      case gfuse::Op::select:
+        result = std::bit_cast<std::uint32_t>(source(0)) ? source(1) : source(2);
+        break;
+      case gfuse::Op::select_zero_inf:
+        result = source(0) == 0 || source(0) == std::numeric_limits<float>::infinity() ? source(1)
+                                                                                       : source(2);
         break;
       case gfuse::Op::input:
         throw std::runtime_error("input should not produce an instruction");
@@ -153,6 +190,7 @@ void invalid_values_and_register_limit() {
   gfuse::Dag dag;
   auto x = dag.input();
   rejects<std::out_of_range>([&] { dag.add(x, gfuse::Value{1}); });
+  rejects<std::out_of_range>([&] { dag.sqrt(gfuse::Value{1}); });
   rejects<std::out_of_range>([&] { gfuse::compile(dag, std::array{gfuse::Value{1}}); });
 
   std::vector<gfuse::Value> outputs{x};
@@ -165,6 +203,29 @@ void invalid_values_and_register_limit() {
           "the highest encodable VGPR should be usable");
   outputs.push_back(dag.input());
   rejects<std::runtime_error>([&] { gfuse::emit_gfx1201(gfuse::compile(dag, outputs)); });
+}
+
+void collision_math() {
+  gfuse::Dag dag;
+  auto x = dag.input();
+  auto root = dag.sqrt(x);
+  auto distance = dag.max(dag.abs(x), dag.constant(0.5f));
+  auto hit =
+      dag.logical_or(dag.less_equal(x, dag.constant(0)), dag.less_equal(distance, dag.constant(1)));
+  auto program = gfuse::compile(dag, std::array{root, hit});
+  for (float value :
+       {0.0f, -0.0f, 0x1p-149f, 0x1p-100f, 1.0f, 2.0f, std::numeric_limits<float>::max(),
+        std::numeric_limits<float>::infinity(), -1.0f, std::numeric_limits<float>::quiet_NaN()}) {
+    auto outputs = run(program, std::array{value});
+    float expected = std::sqrt(value);
+    require(std::isnan(expected) ? std::isnan(outputs[0])
+                                 : std::bit_cast<std::uint32_t>(expected) ==
+                                       std::bit_cast<std::uint32_t>(outputs[0]),
+            "sqrt should preserve rounded values, signed zero, subnormals and infinity");
+    auto predicate = value <= 0 || std::fmax(std::abs(value), 0.5f) <= 1;
+    require(std::bit_cast<std::uint32_t>(outputs[1]) == static_cast<std::uint32_t>(predicate),
+            "collision predicates should produce uint32 zero or one");
+  }
 }
 
 gfuse::Program arithmetic() {
@@ -189,6 +250,7 @@ int main(int argc, char** argv) {
     last_use_reuse();
     constants_and_passthrough();
     invalid_values_and_register_limit();
+    collision_math();
     require(run(arithmetic(), std::array{2.0f, 3.0f, 5.0f}) == std::vector{47.25f},
             "each supported arithmetic operation should execute correctly");
     std::cout << "gfuse tests passed\n";

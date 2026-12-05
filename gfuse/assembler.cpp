@@ -163,6 +163,13 @@ void Assembler::s_delay_alu(Dependency first, Dependency second, unsigned skip) 
         unsigned_field(skip, 3) << 4 | unsigned_field(static_cast<unsigned>(second), 3) << 7});
 }
 
+void Assembler::s_setpc_b64(SReg address) {
+  if (address.index() % 2 || address.index() > 104) {
+    throw std::invalid_argument("jump address requires an aligned SGPR pair");
+  }
+  emit({0xbe800000 | 72 << 8 | address.index()});
+}
+
 void Assembler::s_endpgm() {
   emit({0xbfb00000});
 }

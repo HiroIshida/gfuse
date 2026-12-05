@@ -99,6 +99,8 @@ def test_assembler_defaults_and_composite_operands() -> None:
     assembler.s_wait_alu(va_vcc=0)
     assembler.s_delay_alu(amd.Dependency.VALU_DEP_1)
     assert assembler.code()[-8:] == bytes.fromhex("9d ff 88 bf 01 00 87 bf")
+    assembler.s_setpc_b64(amd.s30)
+    assert assembler.code()[-4:] == bytes.fromhex("1e 48 80 be")
 
 
 def test_cpp_errors_propagate() -> None:
@@ -119,3 +121,11 @@ def test_cpp_errors_propagate() -> None:
     with pytest.raises(TypeError):
         assembler.v_add_f32(amd.s0, amd.v0, amd.v1)  # type: ignore[arg-type]
     assert assembler.code() == b""
+
+
+def test_sqrt_rejects_unknown_input_before_expanding() -> None:
+    source = gfuse.Dag()
+    dag = gfuse.Dag()
+    with pytest.raises(IndexError, match="unknown DAG value"):
+        dag.sqrt(source.input())
+    assert dag.input().id == 0

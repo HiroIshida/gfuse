@@ -11,6 +11,9 @@ struct Case {
 };
 
 inline const Case cases[] = {
+    {"s_setpc_b64 s[0:1]", [](Assembler& a) { a.s_setpc_b64(s0); }},
+    {"s_setpc_b64 s[30:31]", [](Assembler& a) { a.s_setpc_b64(s30); }},
+    {"s_setpc_b64 s[104:105]", [](Assembler& a) { a.s_setpc_b64(s104); }},
     {"s_load_b128 s[0:3], s[0:1], 0", [](Assembler& a) { a.s_load_b128(s0, s0); }},
     {"s_lshl_b32 s4, ttmp9, 10", [](Assembler& a) { a.s_lshl_b32(s4, ttmp9, 10); }},
     {"s_or_b32 s6, s7, s8", [](Assembler& a) { a.s_or_b32(s6, s7, s8); }},

@@ -27,7 +27,12 @@ NB_MODULE(_core, module) {
       .def("add", &Dag::add, "a"_a, "b"_a)
       .def("sub", &Dag::sub, "a"_a, "b"_a)
       .def("mul", &Dag::mul, "a"_a, "b"_a)
-      .def("fma", &Dag::fma, "a"_a, "b"_a, "c"_a);
+      .def("fma", &Dag::fma, "a"_a, "b"_a, "c"_a)
+      .def("max", &Dag::max, "a"_a, "b"_a)
+      .def("abs", &Dag::abs, "value"_a)
+      .def("sqrt", &Dag::sqrt, "value"_a)
+      .def("less_equal", &Dag::less_equal, "a"_a, "b"_a)
+      .def("logical_or", &Dag::logical_or, "a"_a, "b"_a);
   nb::class_<Input>(module, "Input").def_ro("value", &Input::value).def_ro("reg", &Input::reg);
   nb::class_<Program>(module, "Program")
       .def_ro("register_count", &Program::register_count)
@@ -151,6 +156,7 @@ void bind_amd(nb::module_& module) {
           "va_sdst"_a = wait.va_sdst, "va_vdst"_a = wait.va_vdst)
       .def("s_delay_alu", &Assembler::s_delay_alu, "first"_a, "second"_a = Dependency::NONE,
            "skip"_a = 0)
+      .def("s_setpc_b64", &Assembler::s_setpc_b64, "address"_a)
       .def("s_endpgm", &Assembler::s_endpgm)
       .def("vopd", &Assembler::vopd, "x"_a, "y"_a);
 }

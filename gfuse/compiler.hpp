@@ -13,7 +13,25 @@ struct Value {
   bool operator==(const Value&) const = default;
 };
 
-enum class Op { input, constant, add, sub, mul, fma };
+enum class Op {
+  input,
+  constant,
+  add,
+  sub,
+  mul,
+  fma,
+  max,
+  abs,
+  le,
+  logical_or,
+  sqrt_hw,
+  lt,
+  gt,
+  select,
+  bit_step,
+  fnma,
+  select_zero_inf
+};
 
 struct Instruction {
   Op op;
@@ -42,6 +60,12 @@ class Dag {
   Value sub(Value a, Value b);
   Value mul(Value a, Value b);
   Value fma(Value a, Value b, Value c);
+  Value max(Value a, Value b);
+  Value abs(Value value);
+  Value sqrt(Value value);
+  // Predicates use uint32 0/1 bit patterns so kernels can store them directly.
+  Value less_equal(Value a, Value b);
+  Value logical_or(Value a, Value b);
 
  private:
   struct Node {
