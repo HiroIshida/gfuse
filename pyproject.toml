@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "gfuse"
 version = "0.1.0"
-description = "Single-block DAG compiler and AMD GPU assembler"
+description = "DAG compiler and AMD GPU assembler"
 requires-python = ">=3.10"
 
 [dependency-groups]

@@ -30,7 +30,10 @@ enum class Op {
   select,
   bit_step,
   fnma,
-  select_zero_inf
+  select_zero_inf,
+  begin_any,
+  return_if,
+  end_any
 };
 
 struct Instruction {
@@ -75,11 +78,18 @@ class Dag {
   };
 
   Value append(Op op, std::initializer_list<Value> operands = {}, float immediate = 0);
+  enum class ResultKind { values, any };
+  Program lower(std::span<const Value> roots, ResultKind result) const;
   std::vector<Node> nodes_;
   friend Program compile(const Dag&, std::span<const Value>);
+  friend Program compile_any(const Dag&, std::span<const Value>);
 };
 
 // Inputs are live-in VGPRs; outputs remain live at block exit.
 Program compile(const Dag& dag, std::span<const Value> outputs);
+
+// Evaluate conditions in order until one has nonzero bits. The single output is
+// uint32 0/1; an empty list yields 0. Only needed dependencies are evaluated.
+Program compile_any(const Dag& dag, std::span<const Value> ordered_conditions);
 
 }  // namespace gfuse

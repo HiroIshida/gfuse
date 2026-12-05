@@ -24,7 +24,8 @@ class VReg {
 class SReg {
  public:
   explicit constexpr SReg(std::size_t index) : index_(index) {
-    if (index > 105 && index != 106 && index != 107 && index != 117 && index != 124) {
+    if (index > 105 && index != 106 && index != 107 && index != 117 && index != 124 &&
+        index != 126 && index != 127) {
       throw std::out_of_range("invalid SGPR or special register index");
     }
   }
@@ -50,7 +51,7 @@ using Source = std::variant<VReg, SReg, std::int64_t, double>;
 using FloatSource = std::variant<VReg, SReg, std::int64_t, double, Negated>;
 using ScalarSource = std::variant<SReg, std::int64_t>;
 
-inline constexpr SReg vcc_lo{106}, vcc_hi{107}, ttmp9{117}, null{124};
+inline constexpr SReg vcc_lo{106}, vcc_hi{107}, ttmp9{117}, null{124}, exec_lo{126}, exec_hi{127};
 
 inline constexpr VReg v0{0}, v1{1}, v2{2}, v3{3}, v4{4}, v5{5}, v6{6}, v7{7};
 inline constexpr VReg v8{8}, v9{9}, v10{10}, v11{11}, v12{12}, v13{13}, v14{14}, v15{15};

@@ -129,3 +129,31 @@ def test_sqrt_rejects_unknown_input_before_expanding() -> None:
     with pytest.raises(IndexError, match="unknown DAG value"):
         dag.sqrt(source.input())
     assert dag.input().id == 0
+
+
+def test_ordered_early_returns() -> None:
+    dag = gfuse.Dag()
+    x, y = dag.input(), dag.input()
+    square = dag.mul(x, x)
+    conditions = [
+        dag.less_equal(square, dag.constant(1)),
+        dag.less_equal(dag.sqrt(dag.add(square, dag.mul(y, y))), dag.constant(2)),
+    ]
+    program = gfuse.compile_any(dag, ordered_conditions=conditions)
+    assert [item.value for item in program.inputs] == [x, y]
+    assert len(program.outputs) == 1
+    assembly = gfuse.emit_gfx1201(program)
+    assert assembly.count("s_cbranch_execz") == 2
+    assert assembly.index("s_cbranch_execz") < assembly.index("v_sqrt_f32")
+    assert gfuse.encode_gfx1201(program)
+    empty = gfuse.compile_any(dag, [])
+    assert empty.inputs == []
+    assert empty.outputs == [0]
+    with pytest.raises(IndexError, match="unknown DAG value"):
+        gfuse.compile_any(gfuse.Dag(), conditions)
+
+    assembler = amd.Assembler()
+    assembler.s_mov_b32(amd.s4, amd.exec_lo)
+    assembler.s_andn2_b32(amd.exec_lo, amd.exec_lo, amd.vcc_lo)
+    assembler.s_cbranch_execz(-1)
+    assert assembler.code() == bytes.fromhex("7e 00 84 be 7e 6a 7e 91 ff ff a5 bf")

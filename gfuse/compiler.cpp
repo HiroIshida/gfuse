@@ -29,53 +29,77 @@ std::size_t arity(Op op) {
     case Op::sqrt_hw:
     case Op::bit_step:
       return 1;
+    default:
+      throw std::invalid_argument("expected an arithmetic operation");
   }
-  throw std::invalid_argument("unknown operation");
 }
 
 }  // namespace
 
 Program compile(const Dag& dag, std::span<const Value> outputs) {
-  // Validate the requested outputs.
-  for (auto output : outputs) {
-    if (output.id >= dag.nodes_.size()) {
+  return dag.lower(outputs, Dag::ResultKind::values);
+}
+
+Program compile_any(const Dag& dag, std::span<const Value> ordered_conditions) {
+  return dag.lower(ordered_conditions, Dag::ResultKind::any);
+}
+
+Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
+  // Validate the requested roots.
+  for (auto output : roots) {
+    if (output.id >= nodes_.size()) {
       throw std::out_of_range("output refers to an unknown DAG value");
     }
   }
 
   // Order nodes so operands come first (post-order DFS); unreachable nodes are dropped.
-  std::vector<bool> visited(dag.nodes_.size());
-  std::vector<Value> order;
+  // In `any` mode, a return check follows each root.
+  struct Step {
+    Op op;
+    Value value;
+  };
+  std::vector<bool> visited(nodes_.size());
+  std::vector<Step> order;
   auto visit = [&](auto&& self, Value value) -> void {
     if (visited[value.id]) {
       return;
     }
     visited[value.id] = true;
-    const auto& node = dag.nodes_[value.id];
+    const auto& node = nodes_[value.id];
     for (std::size_t i = 0; i < arity(node.op); ++i) {
       self(self, node.operands[i]);
     }
-    order.push_back(value);
+    order.push_back({node.op, value});
   };
-  for (auto output : outputs) {
+  for (auto output : roots) {
     visit(visit, output);
+    if (result == ResultKind::any) {
+      order.push_back({Op::return_if, output});
+    }
   }
 
-  // Count the remaining uses of each value. Outputs get an extra use so they are never freed.
-  std::vector<std::size_t> uses(dag.nodes_.size());
-  for (auto value : order) {
-    const auto& node = dag.nodes_[value.id];
+  // Count the remaining uses of each value. In `values` mode, outputs get an extra use so they
+  // are never freed.
+  std::vector<std::size_t> uses(nodes_.size());
+  for (auto [op, value] : order) {
+    if (op == Op::return_if) {
+      ++uses[value.id];
+      continue;
+    }
+    const auto& node = nodes_[value.id];
     for (std::size_t i = 0; i < arity(node.op); ++i) {
       ++uses[node.operands[i].id];
     }
   }
-  for (auto output : outputs) {
-    ++uses[output.id];
+  if (result == ResultKind::values) {
+    for (auto output : roots) {
+      ++uses[output.id];
+    }
   }
 
   // Register allocator: reuse the most recently freed register, else take a new one.
   Program program;
-  std::vector<std::size_t> registers(dag.nodes_.size());
+  std::vector<std::size_t> registers(nodes_.size());
   std::vector<std::size_t> free_registers;
   auto allocate = [&] {
     if (free_registers.empty()) {
@@ -85,36 +109,52 @@ Program compile(const Dag& dag, std::span<const Value> outputs) {
     free_registers.pop_back();
     return reg;
   };
+  auto consume = [&](Value value) {
+    auto reg = registers[value.id];
+    // Operands are consumed before dst is allocated, so dst may reuse a source register.
+    if (--uses[value.id] == 0) {
+      free_registers.push_back(reg);
+    }
+    return reg;
+  };
 
   // Reserve every live-in before DFS can overwrite an input it reaches later.
-  for (std::size_t id = 0; id < dag.nodes_.size(); ++id) {
-    if (visited[id] && dag.nodes_[id].op == Op::input) {
+  for (std::size_t id = 0; id < nodes_.size(); ++id) {
+    if (visited[id] && nodes_[id].op == Op::input) {
       registers[id] = allocate();
       program.inputs.push_back({Value{id}, registers[id]});
     }
   }
 
   // Emit instructions in order, assigning registers as we go.
-  for (auto value : order) {
-    const auto& node = dag.nodes_[value.id];
+  if (result == ResultKind::any) {
+    program.instructions.push_back({Op::begin_any, 0});
+  }
+  for (auto [op, value] : order) {
+    if (op == Op::return_if) {
+      program.instructions.push_back({Op::return_if, 0, {consume(value)}});
+      continue;
+    }
+    const auto& node = nodes_[value.id];
     if (node.op == Op::input) {
       continue;
     }
     Instruction instruction{node.op, 0, {}, node.immediate};
     for (std::size_t i = 0; i < arity(node.op); ++i) {
-      auto source = node.operands[i];
-      instruction.src[i] = registers[source.id];
-      // Free before allocating dst, so dst may reuse a source register.
-      if (--uses[source.id] == 0) {
-        free_registers.push_back(registers[source.id]);
-      }
+      instruction.src[i] = consume(node.operands[i]);
     }
     instruction.dst = registers[value.id] = allocate();
     program.instructions.push_back(instruction);
   }
   // Report where each output ended up.
-  for (auto output : outputs) {
-    program.outputs.push_back(registers[output.id]);
+  if (result == ResultKind::any) {
+    auto output = allocate();
+    program.instructions.push_back({Op::end_any, output});
+    program.outputs.push_back(output);
+  } else {
+    for (auto output : roots) {
+      program.outputs.push_back(registers[output.id]);
+    }
   }
   return program;
 }

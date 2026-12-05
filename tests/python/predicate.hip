@@ -1,0 +1,53 @@
+#include "../../example/jit.hpp"
+
+#include <cstdint>
+
+namespace {
+
+using Predicate = std::uint32_t (*)(float, float);
+
+__global__ void evaluate(const float* x,
+                         const float* y,
+                         std::uint32_t* output,
+                         unsigned count,
+                         std::uint32_t mask,
+                         Predicate predicate) {
+  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) {
+    return;
+  }
+  asm volatile("s_icache_inv" ::: "memory");
+  std::uint32_t result = 0x12340000u + i;
+  if (mask & (1u << (threadIdx.x % 32))) {
+    result = predicate(x[i], y[i]);
+    result += 10;
+  }
+  output[i] = result;
+}
+
+}  // namespace
+
+extern "C" const char* run_predicate(const void* bytes,
+                                     std::size_t size,
+                                     const float* x,
+                                     const float* y,
+                                     std::uint32_t* output,
+                                     unsigned count,
+                                     std::uint32_t mask) {
+  jit::Resources resources;
+  JIT_CHECK(hipSetDevice(0));
+  JIT_CHECK(hipMalloc(&resources.output, count * 3 * sizeof(float)));
+  auto device_x = static_cast<float*>(resources.output);
+  auto device_y = device_x + count;
+  auto device_output = reinterpret_cast<std::uint32_t*>(device_y + count);
+  JIT_CHECK(hipMemcpy(device_x, x, count * sizeof(float), hipMemcpyHostToDevice));
+  JIT_CHECK(hipMemcpy(device_y, y, count * sizeof(float), hipMemcpyHostToDevice));
+  if (auto message = jit::upload(resources, bytes, size)) {
+    return message;
+  }
+  evaluate<<<(count + 63) / 64, 64>>>(device_x, device_y, device_output, count, mask,
+                                      reinterpret_cast<Predicate>(resources.code));
+  JIT_CHECK(hipGetLastError());
+  JIT_CHECK(hipMemcpy(output, device_output, count * sizeof(std::uint32_t), hipMemcpyDeviceToHost));
+  return nullptr;
+}

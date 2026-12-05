@@ -11,6 +11,15 @@ struct Case {
 };
 
 inline const Case cases[] = {
+    {"s_mov_b32 s4, exec_lo", [](Assembler& a) { a.s_mov_b32(s4, exec_lo); }},
+    {"s_mov_b32 exec_lo, s4", [](Assembler& a) { a.s_mov_b32(exec_lo, s4); }},
+    {"s_mov_b32 s5, 0x12345678", [](Assembler& a) { a.s_mov_b32(s5, 0x12345678); }},
+    {"s_andn2_b32 exec_lo, exec_lo, vcc_lo",
+     [](Assembler& a) { a.s_andn2_b32(exec_lo, exec_lo, vcc_lo); }},
+    {"s_andn2_b32 vcc_lo, s4, exec_lo", [](Assembler& a) { a.s_andn2_b32(vcc_lo, s4, exec_lo); }},
+    {"s_cbranch_execz 0", [](Assembler& a) { a.s_cbranch_execz(0); }},
+    {"s_cbranch_execz -32768", [](Assembler& a) { a.s_cbranch_execz(-32768); }},
+    {"s_cbranch_execz 32767", [](Assembler& a) { a.s_cbranch_execz(32767); }},
     {"s_setpc_b64 s[0:1]", [](Assembler& a) { a.s_setpc_b64(s0); }},
     {"s_setpc_b64 s[30:31]", [](Assembler& a) { a.s_setpc_b64(s30); }},
     {"s_setpc_b64 s[104:105]", [](Assembler& a) { a.s_setpc_b64(s104); }},

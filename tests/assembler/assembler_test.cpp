@@ -70,6 +70,8 @@ void rejected_operands() {
   rejects([&] { a.s_setpc_b64(s1); });
   rejects([&] { a.s_setpc_b64(s105); });
   rejects([&] { a.s_setpc_b64(null); });
+  rejects([&] { a.s_cbranch_execz(32768); });
+  rejects([&] { a.s_cbranch_execz(-32769); });
   rejects([&] { a.global_load_b64(v255, v0); });
   rejects([&] { a.global_store_b32(v255, v0); });
   rejects([&] { a.global_load_b32(v0, v2, 1 << 23); });
@@ -104,6 +106,30 @@ gfuse::Program collision_program() {
   return gfuse::compile(dag, std::array{dag.logical_or(hit, dag.less_equal(y, x))});
 }
 
+gfuse::Program branching_program() {
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input();
+  auto square = dag.mul(x, x);
+  auto first = dag.less_equal(square, dag.constant(1));
+  auto second = dag.less_equal(dag.sqrt(dag.add(square, dag.mul(y, y))), dag.constant(3.25f));
+  return gfuse::compile_any(dag, std::array{first, second});
+}
+
+void branch_range() {
+  gfuse::Program program;
+  program.register_count = 1;
+  program.outputs = {0};
+  program.instructions = {{gfuse::Op::begin_any, 0}, {gfuse::Op::return_if, 0, {0}}};
+  program.instructions.insert(program.instructions.end(), 32768, {gfuse::Op::add, 0, {0, 0}});
+  program.instructions.push_back({gfuse::Op::end_any, 0});
+  try {
+    gfuse::encode_gfx1201(program);
+  } catch (const std::out_of_range&) {
+    return;
+  }
+  throw std::runtime_error("an out-of-range branch must not silently wrap its displacement");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -114,6 +140,9 @@ int main(int argc, char** argv) {
         std::cout << test.assembly << '\n';
       }
       std::cout << gfuse::emit_gfx1201(collision_program());
+      std::cout << gfuse::emit_gfx1201(branching_program());
+      std::cout << gfuse::emit_gfx1201(branching_program());
+      std::cout << gfuse::emit_gfx1201(gfuse::compile_any(gfuse::Dag{}, {}));
       return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--binary") {
@@ -122,13 +151,17 @@ int main(int argc, char** argv) {
         test.emit(a);
       }
       std::cout.write(reinterpret_cast<const char*>(a.code().data()), a.code().size());
-      auto code = gfuse::encode_gfx1201(collision_program());
-      std::cout.write(reinterpret_cast<const char*>(code.data()), code.size());
+      for (const auto& program : {collision_program(), branching_program(), branching_program(),
+                                  gfuse::compile_any(gfuse::Dag{}, {})}) {
+        auto code = gfuse::encode_gfx1201(program);
+        std::cout.write(reinterpret_cast<const char*>(code.data()), code.size());
+      }
       return 0;
     }
     bytes_and_registers();
     rejected_operands();
     compiler_uses_assembler();
+    branch_range();
     std::cout << "assembler tests passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

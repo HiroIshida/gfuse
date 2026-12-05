@@ -1,5 +1,6 @@
 #include "gfuse/gfx1201.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <iomanip>
@@ -15,11 +16,32 @@ std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
     throw std::runtime_error("gfx1201 fragment exceeds 256 VGPRs; spilling is unsupported");
   }
   amd::Assembler assembler;
+  std::vector<std::size_t> branches;
+  std::size_t exit = 0;
   for (const auto& instruction : program.instructions) {
     auto dst = amd::VReg(instruction.dst);
     auto a = amd::VReg(instruction.src[0]);
     auto b = amd::VReg(instruction.src[1]);
     switch (instruction.op) {
+      case Op::begin_any:
+        assembler.s_mov_b32(amd::s4, amd::exec_lo);
+        assembler.s_wait_alu({.sa_sdst = 0});
+        break;
+      case Op::return_if:
+        assembler.v_cmp_ne_u32(amd::vcc_lo, 0, a);
+        assembler.s_wait_alu({.va_vcc = 0});
+        assembler.s_andn2_b32(amd::exec_lo, amd::exec_lo, amd::vcc_lo);
+        branches.push_back(assembler.code().size());
+        assembler.s_cbranch_execz(0);
+        break;
+      case Op::end_any:
+        exit = assembler.code().size();
+        // Lanes removed from EXEC are exactly those that returned true.
+        assembler.s_andn2_b32(amd::vcc_lo, amd::s4, amd::exec_lo);
+        assembler.s_mov_b32(amd::exec_lo, amd::s4);
+        assembler.s_wait_alu({.sa_sdst = 0});
+        assembler.v_cndmask_b32_e64(dst, 0, 1, amd::vcc_lo);
+        break;
       case Op::constant:
         assembler.v_mov_b32(dst, std::bit_cast<std::uint32_t>(instruction.immediate));
         break;
@@ -81,7 +103,17 @@ std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
         throw std::invalid_argument("expected an arithmetic instruction");
     }
   }
-  return assembler.code();
+  auto code = assembler.code();
+  for (auto branch : branches) {
+    auto offset = (exit - branch - 4) / 4;
+    if (offset > 32767) {
+      throw std::out_of_range("early-return branch exceeds the gfx1201 displacement range");
+    }
+    amd::Assembler jump;
+    jump.s_cbranch_execz(static_cast<int>(offset));
+    std::copy(jump.code().begin(), jump.code().end(), code.begin() + branch);
+  }
+  return code;
 }
 
 std::string emit_gfx1201(const Program& program) {
@@ -97,6 +129,19 @@ std::string emit_gfx1201(const Program& program) {
     auto c = "v" + std::to_string(instruction.src[2]);
     const char* opcode;
     switch (instruction.op) {
+      case Op::begin_any:
+        assembly << "s_mov_b32 s4, exec_lo\ns_wait_alu depctr_sa_sdst(0)\n";
+        continue;
+      case Op::return_if:
+        assembly << "v_cmp_ne_u32 vcc_lo, 0, " << a
+                 << "\ns_wait_alu depctr_va_vcc(0)\ns_andn2_b32 exec_lo, exec_lo, vcc_lo\n"
+                    "s_cbranch_execz 1f\n";
+        continue;
+      case Op::end_any:
+        assembly << "1:\ns_andn2_b32 vcc_lo, s4, exec_lo\ns_mov_b32 exec_lo, s4\n"
+                    "s_wait_alu depctr_sa_sdst(0)\nv_cndmask_b32_e64 "
+                 << dst << ", 0, 1, vcc_lo\n";
+        continue;
       case Op::constant:
         assembly << "v_mov_b32_e32 v" << instruction.dst << ", 0x" << std::hex
                  << std::bit_cast<std::uint32_t>(instruction.immediate) << std::dec << '\n';

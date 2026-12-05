@@ -66,6 +66,10 @@ class Assembler {
 
   void s_lshl_b32(SReg dst, ScalarSource a, ScalarSource b);
   void s_or_b32(SReg dst, ScalarSource a, ScalarSource b);
+  void s_mov_b32(SReg dst, ScalarSource a);
+  void s_andn2_b32(SReg dst, ScalarSource a, ScalarSource b);
+  // Signed dword displacement from the instruction following the branch.
+  void s_cbranch_execz(int offset);
   void s_load_b128(SReg dst, SReg base, int offset = 0);
   void global_load_b32(VReg dst, VReg address, int offset = 0);
   void global_load_b64(VReg dst, VReg address, int offset = 0);

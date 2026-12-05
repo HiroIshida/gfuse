@@ -30,16 +30,30 @@ void rejects(F function) {
   throw std::runtime_error("expected an exception");
 }
 
-std::vector<float> run(const gfuse::Program& program, std::span<const float> inputs) {
+std::vector<float> run(const gfuse::Program& program,
+                       std::span<const float> inputs,
+                       std::vector<gfuse::Op>* trace = nullptr) {
   require(inputs.size() == program.inputs.size(), "wrong input count");
   std::vector<float> registers(program.register_count);
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     registers.at(program.inputs[i].reg) = inputs[i];
   }
   for (const auto& instruction : program.instructions) {
+    if (trace) {
+      trace->push_back(instruction.op);
+    }
     auto source = [&](std::size_t i) { return registers.at(instruction.src[i]); };
     float result;
     switch (instruction.op) {
+      case gfuse::Op::begin_any:
+        continue;
+      case gfuse::Op::return_if:
+        if (std::bit_cast<std::uint32_t>(source(0))) {
+          return {std::bit_cast<float>(std::uint32_t{1})};
+        }
+        continue;
+      case gfuse::Op::end_any:
+        return {0.0f};
       case gfuse::Op::constant:
         result = instruction.immediate;
         break;
@@ -228,6 +242,48 @@ void collision_math() {
   }
 }
 
+void early_returns() {
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input();
+  auto square = dag.mul(x, x);
+  auto near = dag.less_equal(square, dag.constant(1));
+  auto distance = dag.sqrt(dag.add(square, dag.mul(y, y)));
+  auto within = dag.less_equal(distance, dag.constant(2));
+  auto negative = dag.less_equal(y, dag.constant(0));
+  auto program = gfuse::compile_any(dag, std::array{near, near, within, negative});
+  for (auto xy : {std::array{0.0f, 4.0f}, std::array{1.5f, 0.5f}, std::array{3.0f, -4.0f},
+                  std::array{3.0f, 4.0f}}) {
+    std::vector<gfuse::Op> trace;
+    auto result = run(program, xy, &trace);
+    bool expected = xy[0] * xy[0] <= 1 || std::hypot(xy[0], xy[1]) <= 2 || xy[1] <= 0;
+    require(std::bit_cast<std::uint32_t>(result[0]) == static_cast<std::uint32_t>(expected),
+            "conditions must share live values across early-return boundaries");
+    require((std::count(trace.begin(), trace.end(), gfuse::Op::sqrt_hw) == 0) == (xy[0] == 0),
+            "later conditions must not run after an early return");
+  }
+  require(std::count_if(program.instructions.begin(), program.instructions.end(),
+                        [](auto i) { return i.op == gfuse::Op::mul && i.src[0] == i.src[1]; }) == 2,
+          "shared arithmetic should be computed once across conditions");
+
+  program = gfuse::compile_any(dag, {});
+  require(program.inputs.empty() && run(program, {}) == std::vector{0.0f},
+          "an empty condition sequence must return false");
+  auto predicate = gfuse::compile_any(dag, std::array{x});
+  require(
+      std::bit_cast<std::uint32_t>(run(predicate, std::array{std::bit_cast<float>(7u)})[0]) == 1,
+      "nonzero predicate bits should be normalized to one");
+  rejects<std::out_of_range>([&] { gfuse::compile_any(dag, std::array{gfuse::Value{999}}); });
+
+  gfuse::Dag chain;
+  auto input = chain.input();
+  std::vector<gfuse::Value> conditions;
+  for (int i = 0; i < 64; ++i) {
+    conditions.push_back(chain.less_equal(input, chain.constant(static_cast<float>(i))));
+  }
+  program = gfuse::compile_any(chain, conditions);
+  require(program.register_count <= 3, "consumed predicates should not stay live until exit");
+}
+
 gfuse::Program arithmetic() {
   gfuse::Dag dag;
   auto x = dag.input(), y = dag.input(), z = dag.input();
@@ -251,6 +307,7 @@ int main(int argc, char** argv) {
     constants_and_passthrough();
     invalid_values_and_register_limit();
     collision_math();
+    early_returns();
     require(run(arithmetic(), std::array{2.0f, 3.0f, 5.0f}) == std::vector{47.25f},
             "each supported arithmetic operation should execute correctly");
     std::cout << "gfuse tests passed\n";

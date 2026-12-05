@@ -42,6 +42,13 @@ NB_MODULE(_core, module) {
       "compile",
       [](const Dag& dag, const std::vector<Value>& outputs) { return compile(dag, outputs); },
       "dag"_a, "outputs"_a);
+  module.def(
+      "compile_any",
+      [](const Dag& dag, const std::vector<Value>& conditions) {
+        return compile_any(dag, conditions);
+      },
+      "dag"_a, "ordered_conditions"_a,
+      "Evaluate conditions in order, yielding uint32 1 at the first nonzero bit pattern, else 0.");
   module.def("emit_gfx1201", &emit_gfx1201, "program"_a);
   module.def(
       "encode_gfx1201",
@@ -49,7 +56,9 @@ NB_MODULE(_core, module) {
         auto code = encode_gfx1201(program);
         return nb::bytes(code.data(), code.size());
       },
-      "program"_a);
+      "program"_a,
+      "Encode a wave32 fragment. Clobbers VCC/SCC, and s4 for compile_any; preserves EXEC. "
+      "The caller supplies the function ABI and return instruction.");
 
   auto amd = module.def_submodule("amd");
   bind_amd(amd);
@@ -80,6 +89,8 @@ void bind_amd(nb::module_& module) {
   module.attr("vcc_hi") = vcc_hi;
   module.attr("ttmp9") = ttmp9;
   module.attr("null") = null;
+  module.attr("exec_lo") = exec_lo;
+  module.attr("exec_hi") = exec_hi;
   nb::enum_<Dependency>(module, "Dependency")
       .value("NONE", Dependency::NONE)
       .value("VALU_DEP_1", Dependency::VALU_DEP_1)
@@ -137,6 +148,9 @@ void bind_amd(nb::module_& module) {
            "b"_a.noconvert())
       .def("s_lshl_b32", &Assembler::s_lshl_b32, "dst"_a, "a"_a.noconvert(), "b"_a.noconvert())
       .def("s_or_b32", &Assembler::s_or_b32, "dst"_a, "a"_a.noconvert(), "b"_a.noconvert())
+      .def("s_mov_b32", &Assembler::s_mov_b32, "dst"_a, "a"_a.noconvert())
+      .def("s_andn2_b32", &Assembler::s_andn2_b32, "dst"_a, "a"_a.noconvert(), "b"_a.noconvert())
+      .def("s_cbranch_execz", &Assembler::s_cbranch_execz, "offset"_a)
       .def("s_load_b128", &Assembler::s_load_b128, "dst"_a, "base"_a, "offset"_a = 0)
       .def("global_load_b32", &Assembler::global_load_b32, "dst"_a, "address"_a, "offset"_a = 0)
       .def("global_load_b64", &Assembler::global_load_b64, "dst"_a, "address"_a, "offset"_a = 0)

@@ -110,6 +110,16 @@ void Assembler::s_lshl_b32(SReg dst, ScalarSource a, ScalarSource b) {
 void Assembler::s_or_b32(SReg dst, ScalarSource a, ScalarSource b) {
   sop2(24, dst, a, b);
 }
+void Assembler::s_mov_b32(SReg dst, ScalarSource a) {
+  auto operand = source(a);
+  emit({0xbe800000 | dst.index() << 16 | operand.code}, {operand});
+}
+void Assembler::s_andn2_b32(SReg dst, ScalarSource a, ScalarSource b) {
+  sop2(34, dst, a, b);
+}
+void Assembler::s_cbranch_execz(int offset) {
+  emit({0xbfa50000 | signed_field(offset, 16)});
+}
 
 void Assembler::s_load_b128(SReg dst, SReg base, int offset) {
   if (dst.index() % 4 || base.index() % 2 || dst.index() + 3 > 105 || base.index() + 1 > 105) {
