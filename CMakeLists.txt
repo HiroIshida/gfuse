@@ -16,7 +16,7 @@ if(BUILD_TESTING)
     target_link_libraries(gfuse_test PRIVATE gfuse::gfuse)
     add_test(NAME gfuse.compiler COMMAND gfuse_test)
 
-    add_executable(gfuse_assembler_test tests/assembler_test.cpp)
+    add_executable(gfuse_assembler_test tests/assembler/assembler_test.cpp)
     target_link_libraries(gfuse_assembler_test PRIVATE gfuse::gfuse)
     add_test(NAME gfuse.assembler COMMAND gfuse_assembler_test)
 
@@ -26,7 +26,7 @@ if(BUILD_TESTING)
             -DTEST_PROGRAM=$<TARGET_FILE:gfuse_test>
             -DLLVM_MC=${GFUSE_LLVM_MC}
             -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assemble.cmake)
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assembler/assemble.cmake)
     endif()
     find_program(GFUSE_LLVM_OBJCOPY llvm-objcopy HINTS /opt/rocm/llvm/bin)
     if(GFUSE_LLVM_MC AND GFUSE_LLVM_OBJCOPY)
@@ -35,6 +35,6 @@ if(BUILD_TESTING)
             -DLLVM_MC=${GFUSE_LLVM_MC}
             -DLLVM_OBJCOPY=${GFUSE_LLVM_OBJCOPY}
             -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_encoding.cmake)
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assembler/compare_encoding.cmake)
     endif()
 endif()

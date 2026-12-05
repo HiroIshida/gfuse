@@ -1,7 +1,7 @@
 #include "gfuse/assembler.hpp"
 #include "gfuse/compiler.hpp"
 #include "gfuse/gfx1201.hpp"
-#include "tests/assembler_cases.hpp"
+#include "tests/assembler/assembler_cases.hpp"
 
 #include <array>
 #include <iostream>
