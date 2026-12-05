@@ -7,6 +7,19 @@ target_compile_features(gfuse PUBLIC cxx_std_20)
 target_include_directories(gfuse PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(gfuse PROPERTIES CXX_EXTENSIONS OFF)
 
+option(GFUSE_BUILD_PYTHON "Build the Python bindings" OFF)
+if(GFUSE_BUILD_PYTHON)
+    find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+    execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+        OUTPUT_VARIABLE nanobind_DIR OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY)
+    find_package(nanobind CONFIG REQUIRED)
+    set_target_properties(gfuse PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    nanobind_add_module(_core src/bindings.cpp)
+    target_link_libraries(_core PRIVATE gfuse::gfuse)
+    install(TARGETS _core LIBRARY DESTINATION gfuse)
+endif()
+
 add_executable(gfuse_assembler_example example/assembler.cpp)
 target_link_libraries(gfuse_assembler_example PRIVATE gfuse::gfuse)
 
