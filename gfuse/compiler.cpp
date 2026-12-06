@@ -98,16 +98,37 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
   }
 
   // Register allocator: reuse the most recently freed register, else take a new one.
+  // Arguments are pinned to v0.., and only caller-saved VGPRs are ever written.
+  std::vector<std::size_t> input_ids;
+  for (std::size_t id = 0; id < nodes_.size(); ++id) {
+    if (nodes_[id].op == Op::input) {
+      input_ids.push_back(id);
+    }
+  }
+  if (input_ids.size() > abi_register_arguments ||
+      (result == ResultKind::values && roots.size() > abi_register_arguments)) {
+    throw std::runtime_error("more than 32 inputs or outputs; stack passing is unsupported");
+  }
   Program program;
+  program.register_count = input_ids.size();
   std::vector<std::size_t> registers(nodes_.size());
   std::vector<std::size_t> free_registers;
+  std::size_t next_register = input_ids.size();
   auto allocate = [&] {
-    if (free_registers.empty()) {
-      return program.register_count++;
+    if (!free_registers.empty()) {
+      auto reg = free_registers.back();
+      free_registers.pop_back();
+      return reg;
     }
-    auto reg = free_registers.back();
-    free_registers.pop_back();
-    return reg;
+    while (is_callee_saved_vgpr(next_register)) {
+      ++next_register;
+    }
+    if (next_register >= abi_vgpr_count) {
+      throw std::runtime_error(
+          "fragment exceeds the caller-saved VGPRs; saving callee-saved registers is unsupported");
+    }
+    program.register_count = std::max(program.register_count, next_register + 1);
+    return next_register++;
   };
   auto consume = [&](Value value) {
     auto reg = registers[value.id];
@@ -118,13 +139,17 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
     return reg;
   };
 
-  // Reserve every live-in before DFS can overwrite an input it reaches later.
-  for (std::size_t id = 0; id < nodes_.size(); ++id) {
-    if (visited[id] && nodes_[id].op == Op::input) {
-      registers[id] = allocate();
-      program.inputs.push_back({Value{id}, registers[id]});
+  // Pin every argument to its register. Unused ones are free from the start; reserving the used
+  // ones now keeps DFS from overwriting an input it reaches later.
+  for (std::size_t i = input_ids.size(); i-- > 0;) {
+    auto id = input_ids[i];
+    registers[id] = i;
+    program.inputs.push_back({Value{id}, i});
+    if (!visited[id]) {
+      free_registers.push_back(i);
     }
   }
+  std::reverse(program.inputs.begin(), program.inputs.end());
 
   // Emit instructions in order, assigning registers as we go.
   if (result == ResultKind::any) {

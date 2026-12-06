@@ -59,6 +59,16 @@ NB_MODULE(_core, module) {
       "program"_a,
       "Encode a wave32 fragment. Clobbers VCC/SCC, and s4 for compile_any; preserves EXEC. "
       "The caller supplies the function ABI and return instruction.");
+  module.def(
+      "encode_function_gfx1201",
+      [](const Program& program) {
+        auto code = encode_function_gfx1201(program);
+        return nb::bytes(code.data(), code.size());
+      },
+      "program"_a,
+      "Encode a complete AMDGPU device function: arguments arrive in v0.. in dag.input() order, "
+      "results return in v0.., and it returns through s[30:31]. Writes only caller-saved "
+      "registers, VCC, SCC and s4.");
 
   auto amd = module.def_submodule("amd");
   bind_amd(amd);

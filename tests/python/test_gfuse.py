@@ -44,13 +44,13 @@ def test_arithmetic_empty_and_passthrough() -> None:
     assert isinstance(gfuse.encode_gfx1201(program), bytes)
 
     passthrough = gfuse.compile(dag, [y])
-    assert passthrough.inputs[0].value == y
-    assert passthrough.outputs == [0]
-    assert passthrough.register_count == 1
+    assert [(item.value, item.reg) for item in passthrough.inputs][1] == (y, 1)
+    assert passthrough.outputs == [1]
+    assert passthrough.register_count == 2
     assert gfuse.encode_gfx1201(passthrough) == b""
     empty = gfuse.compile(dag, [])
-    assert empty.register_count == 0
-    assert empty.inputs == []
+    assert empty.register_count == 2
+    assert len(empty.inputs) == 2
     assert empty.outputs == []
     assert gfuse.encode_gfx1201(empty) == b""
     assert gfuse.emit_gfx1201(empty) == ""
@@ -107,9 +107,8 @@ def test_cpp_errors_propagate() -> None:
     dag = gfuse.Dag()
     with pytest.raises(IndexError, match="unknown DAG value"):
         gfuse.compile(gfuse.Dag(), [dag.input()])
-    program = gfuse.compile(dag, [dag.input() for _ in range(257)])
-    with pytest.raises(RuntimeError, match="256 VGPRs"):
-        gfuse.encode_gfx1201(program)
+    with pytest.raises(RuntimeError, match="32 inputs"):
+        gfuse.compile(dag, [dag.input() for _ in range(33)])
     with pytest.raises(IndexError, match="VGPR"):
         amd.VReg(256)
 
@@ -147,7 +146,7 @@ def test_ordered_early_returns() -> None:
     assert assembly.index("s_cbranch_execz") < assembly.index("v_sqrt_f32")
     assert gfuse.encode_gfx1201(program)
     empty = gfuse.compile_any(dag, [])
-    assert empty.inputs == []
+    assert [item.reg for item in empty.inputs] == [0, 1]
     assert empty.outputs == [0]
     with pytest.raises(IndexError, match="unknown DAG value"):
         gfuse.compile_any(gfuse.Dag(), conditions)
@@ -157,3 +156,19 @@ def test_ordered_early_returns() -> None:
     assembler.s_andn2_b32(amd.exec_lo, amd.exec_lo, amd.vcc_lo)
     assembler.s_cbranch_execz(-1)
     assert assembler.code() == bytes.fromhex("7e 00 84 be 7e 6a 7e 91 ff ff a5 bf")
+
+
+def test_function_follows_the_amdgpu_abi() -> None:
+    dag = gfuse.Dag()
+    x, y = dag.input(), dag.input()
+    program = gfuse.compile(dag, [y, x])
+    # Arguments arrive in v0/v1, results return in v0/v1, and the swap goes through a spare VGPR.
+    expected = amd.Assembler()
+    expected.v_mov_b32(amd.v2, amd.v1)
+    expected.v_mov_b32(amd.v1, amd.v0)
+    expected.v_mov_b32(amd.v0, amd.v2)
+    expected.s_setpc_b64(amd.s30)
+    assert gfuse.encode_function_gfx1201(program) == expected.code()
+
+    # The function is the fragment plus a return.
+    assert gfuse.encode_function_gfx1201(program).startswith(gfuse.encode_gfx1201(program))

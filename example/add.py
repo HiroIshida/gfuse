@@ -6,7 +6,6 @@ import tempfile
 from pathlib import Path
 
 import gfuse
-from gfuse import amd
 
 
 def main() -> None:
@@ -14,11 +13,9 @@ def main() -> None:
     x, y = dag.input(), dag.input()
     program = gfuse.compile(dag, [dag.add(x, y)])
 
-    # HIP's float(float, float) ABI uses v0/v1 for inputs, v0 for the result, s30:s31 to return.
-    epilogue = amd.Assembler()
-    epilogue.v_mov_b32(amd.v0, amd.VReg(program.outputs[0]))
-    epilogue.s_setpc_b64(amd.s30)
-    code = gfuse.encode_gfx1201(program) + epilogue.code()
+    # A complete `float(float, float)` device function: inputs in v0/v1, result in v0, and a
+    # return through s30:s31, as HIP's own calling convention does.
+    code = gfuse.encode_function_gfx1201(program)
 
     with tempfile.TemporaryDirectory(prefix="gfuse-add-") as directory:
         library = build(Path(directory))

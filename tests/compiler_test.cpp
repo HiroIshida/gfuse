@@ -1,4 +1,5 @@
 #include "gfuse/compiler.hpp"
+#include "gfuse/assembler.hpp"
 #include "gfuse/gfx1201.hpp"
 
 #include <algorithm>
@@ -133,10 +134,10 @@ void dfs_and_live_inputs() {
               program.instructions[1].op == gfuse::Op::mul &&
               program.instructions[2].op == gfuse::Op::sub,
           "DFS should follow operands, not node creation order");
-  require(program.inputs.size() == 3 && program.inputs[2].value == z,
-          "reachable inputs should retain their identity");
-  require(program.register_count == 3, "dead inputs should provide space for intermediates");
-  require(run(program, std::array{2.0f, 3.0f, 5.0f}) == std::vector{-10.0f},
+  require(program.inputs.size() == 4 && program.inputs[2].value == z && program.inputs[2].reg == 2,
+          "every input is an argument at its declaration position");
+  require(program.register_count == 4, "dead inputs should provide space for intermediates");
+  require(run(program, std::array{2.0f, 3.0f, 5.0f, 7.0f}) == std::vector{-10.0f},
           "an input reached late in DFS must remain intact");
 }
 
@@ -195,8 +196,8 @@ void constants_and_passthrough() {
   require(program.instructions.empty() && run(program, std::array{7.0f}) == std::vector{7.0f},
           "a passthrough needs no instructions");
   program = gfuse::compile(dag, {});
-  require(program.register_count == 0 && program.inputs.empty() && program.instructions.empty() &&
-              gfuse::emit_gfx1201(program).empty(),
+  require(program.register_count == 1 && program.inputs.size() == 1 &&
+              program.instructions.empty() && gfuse::emit_gfx1201(program).empty(),
           "no outputs should require no work");
 }
 
@@ -207,16 +208,86 @@ void invalid_values_and_register_limit() {
   rejects<std::out_of_range>([&] { dag.sqrt(gfuse::Value{1}); });
   rejects<std::out_of_range>([&] { gfuse::compile(dag, std::array{gfuse::Value{1}}); });
 
-  std::vector<gfuse::Value> outputs{x};
-  for (int i = 1; i < 256; ++i) {
-    outputs.push_back(dag.constant(static_cast<float>(i)));
+  // Keep `count` constants live at once: each is read again after a running sum over all of them.
+  auto pressure = [](int count) {
+    gfuse::Dag dag;
+    auto input = dag.input();
+    std::vector<gfuse::Value> values;
+    for (int i = 0; i < count; ++i) {
+      values.push_back(dag.constant(static_cast<float>(i)));
+    }
+    auto first = input, second = input;
+    for (auto value : values) {
+      first = dag.add(first, value);
+    }
+    for (auto value : values) {
+      second = dag.add(second, value);
+    }
+    return gfuse::compile(dag, std::array{first, second});
+  };
+  auto program = pressure(100);
+  bool touches_callee_saved = false;
+  for (const auto& instruction : program.instructions) {
+    touches_callee_saved |= gfuse::is_callee_saved_vgpr(instruction.dst);
   }
-  auto program = gfuse::compile(dag, outputs);
-  require(program.register_count == 256 &&
-              gfuse::emit_gfx1201(program).find("v255") != std::string::npos,
-          "the highest encodable VGPR should be usable");
-  outputs.push_back(dag.input());
-  rejects<std::runtime_error>([&] { gfuse::emit_gfx1201(gfuse::compile(dag, outputs)); });
+  require(program.register_count > 100 && !touches_callee_saved,
+          "registers should skip the callee-saved VGPRs");
+  rejects<std::runtime_error>([&] { pressure(200); });
+}
+
+void abi_arguments_and_returns() {
+  require(!gfuse::is_callee_saved_vgpr(39) && gfuse::is_callee_saved_vgpr(40) &&
+              gfuse::is_callee_saved_vgpr(47) && !gfuse::is_callee_saved_vgpr(48) &&
+              gfuse::is_callee_saved_vgpr(56),
+          "callee-saved VGPRs are 8 of every 16 from v40");
+
+  // Unused leading arguments still occupy their registers.
+  gfuse::Dag dag;
+  auto a = dag.input(), b = dag.input();
+  auto program = gfuse::compile(dag, std::array{b});
+  require(program.inputs.size() == 2 && program.inputs[1].value == b &&
+              program.inputs[1].reg == 1 && program.outputs == std::vector<std::size_t>{1} &&
+              program.register_count == 2,
+          "the second input must stay in v1");
+  (void)a;
+
+  std::vector<gfuse::Value> inputs;
+  gfuse::Dag wide;
+  for (int i = 0; i < 33; ++i) {
+    inputs.push_back(wide.input());
+  }
+  rejects<std::runtime_error>([&] { gfuse::compile(wide, std::array{inputs[0]}); });
+  gfuse::Dag narrow;
+  auto x = narrow.input();
+  rejects<std::runtime_error>([&] { gfuse::compile(narrow, std::vector(33, x)); });
+}
+
+void function_return_moves() {
+  // Swap: outputs {y, x} need v0 <-> v1 through a spare register.
+  gfuse::Dag dag;
+  auto x = dag.input(), y = dag.input();
+  auto program = gfuse::compile(dag, std::array{y, x});
+  gfuse::amd::Assembler expected;
+  expected.v_mov_b32(gfuse::amd::v2, gfuse::amd::v1);
+  expected.v_mov_b32(gfuse::amd::v1, gfuse::amd::v0);
+  expected.v_mov_b32(gfuse::amd::v0, gfuse::amd::v2);
+  expected.s_setpc_b64(gfuse::amd::s30);
+  require(gfuse::encode_function_gfx1201(program) == expected.code(),
+          "a swap should be broken with one spare register and end with s_setpc_b64");
+
+  // Fan-out and a passthrough in place need no cycle breaking.
+  auto fan = gfuse::compile(dag, std::array{x, x, y});
+  gfuse::amd::Assembler fan_expected;
+  fan_expected.v_mov_b32(gfuse::amd::v2, gfuse::amd::v1);
+  fan_expected.v_mov_b32(gfuse::amd::v1, gfuse::amd::v0);
+  fan_expected.s_setpc_b64(gfuse::amd::s30);
+  require(gfuse::encode_function_gfx1201(fan) == fan_expected.code(),
+          "outputs reading the same source should be ordered by dependency");
+
+  gfuse::amd::Assembler only_return;
+  only_return.s_setpc_b64(gfuse::amd::s30);
+  require(gfuse::encode_function_gfx1201(gfuse::compile(dag, {})) == only_return.code(),
+          "an empty function still returns");
 }
 
 void collision_math() {
@@ -266,12 +337,12 @@ void early_returns() {
           "shared arithmetic should be computed once across conditions");
 
   program = gfuse::compile_any(dag, {});
-  require(program.inputs.empty() && run(program, {}) == std::vector{0.0f},
+  require(program.inputs.size() == 2 && run(program, std::array{1.0f, 2.0f}) == std::vector{0.0f},
           "an empty condition sequence must return false");
   auto predicate = gfuse::compile_any(dag, std::array{x});
-  require(
-      std::bit_cast<std::uint32_t>(run(predicate, std::array{std::bit_cast<float>(7u)})[0]) == 1,
-      "nonzero predicate bits should be normalized to one");
+  require(std::bit_cast<std::uint32_t>(
+              run(predicate, std::array{std::bit_cast<float>(7u), 0.0f})[0]) == 1,
+          "nonzero predicate bits should be normalized to one");
   rejects<std::out_of_range>([&] { gfuse::compile_any(dag, std::array{gfuse::Value{999}}); });
 
   gfuse::Dag chain;
@@ -306,6 +377,8 @@ int main(int argc, char** argv) {
     last_use_reuse();
     constants_and_passthrough();
     invalid_values_and_register_limit();
+    abi_arguments_and_returns();
+    function_return_moves();
     collision_math();
     early_returns();
     require(run(arithmetic(), std::array{2.0f, 3.0f, 5.0f}) == std::vector{47.25f},

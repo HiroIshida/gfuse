@@ -17,6 +17,8 @@ __global__ void evaluate(const float* x,
     return;
   }
   asm volatile("s_icache_inv" ::: "memory");
+  // The JIT-compiled callee is invisible to hipcc's register accounting; see self_collision.
+  asm volatile("" ::: "v247");
   std::uint32_t result = 0x12340000u + i;
   if (mask & (1u << (threadIdx.x % 32))) {
     result = predicate(x[i], y[i]);

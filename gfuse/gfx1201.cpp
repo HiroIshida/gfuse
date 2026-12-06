@@ -116,6 +116,56 @@ std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
   return code;
 }
 
+std::vector<std::uint8_t> encode_function_gfx1201(const Program& program) {
+  auto code = encode_gfx1201(program);
+
+  // Return value i goes to v_i. This is a parallel move: outputs may share registers or sit in
+  // each other's destinations, so emit a move only once nothing pending still reads its target.
+  struct Move {
+    std::size_t source;
+    std::size_t target;
+  };
+  std::vector<Move> pending;
+  for (std::size_t i = 0; i < program.outputs.size(); ++i) {
+    if (program.outputs[i] != i) {
+      pending.push_back({program.outputs[i], i});
+    }
+  }
+  amd::Assembler epilogue;
+  while (!pending.empty()) {
+    auto ready = std::find_if(pending.begin(), pending.end(), [&](const Move& move) {
+      return std::none_of(pending.begin(), pending.end(),
+                          [&](const Move& other) { return other.source == move.target; });
+    });
+    if (ready != pending.end()) {
+      epilogue.v_mov_b32(amd::VReg(ready->target), amd::VReg(ready->source));
+      pending.erase(ready);
+      continue;
+    }
+    // Only cycles remain: park one source in a caller-saved register nobody uses.
+    std::size_t spare = 0;
+    auto in_use = [&](std::size_t reg) {
+      return is_callee_saved_vgpr(reg) || reg < program.outputs.size() ||
+             std::any_of(
+                 pending.begin(), pending.end(),
+                 [&](const Move& move) { return move.source == reg || move.target == reg; });
+    };
+    while (in_use(spare)) {
+      ++spare;
+    }
+    auto parked = pending.front().source;
+    epilogue.v_mov_b32(amd::VReg(spare), amd::VReg(parked));
+    for (auto& move : pending) {
+      if (move.source == parked) {
+        move.source = spare;
+      }
+    }
+  }
+  epilogue.s_setpc_b64(amd::s30);
+  code.insert(code.end(), epilogue.code().begin(), epilogue.code().end());
+  return code;
+}
+
 std::string emit_gfx1201(const Program& program) {
   if (program.register_count > 256) {
     throw std::runtime_error("gfx1201 fragment exceeds 256 VGPRs; spilling is unsupported");

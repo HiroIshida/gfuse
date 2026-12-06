@@ -4,24 +4,33 @@
 
 namespace {
 
+// The generated code is a plain AMDGPU device function: cos/sin of five half-angles in,
+// a 0/1 collision flag out. hipcc calls it with the standard ABI, so nothing here depends on
+// how it was compiled.
+using Leaf =
+    std::uint32_t (*)(float, float, float, float, float, float, float, float, float, float);
+
 __global__ void collide(const float* configurations,
                         unsigned count,
-                        std::uintptr_t address,
+                        Leaf leaf,
                         std::uint32_t* output) {
   unsigned sample = blockIdx.x * blockDim.x + threadIdx.x;
   if (sample >= count) {
     return;
   }
   asm volatile("s_icache_inv" ::: "memory");
+  // hipcc sizes this kernel's VGPR allocation from the functions it can see, and the JIT-compiled
+  // leaf is not one of them. The leaf only writes caller-saved VGPRs (up to v247), so reserve all
+  // of them; otherwise writes beyond the kernel's own registers are silently dropped.
+  asm volatile("" ::: "v247");
   const float* q = configurations + sample * 5;
   float cached[10];
   for (int i = 0; i < 5; ++i) {
     cached[2 * i] = __cosf(q[i] * 0.5f);
     cached[2 * i + 1] = __sinf(q[i] * 0.5f);
   }
-  std::uint32_t result;
-  asm volatile(TPL_ASSEMBLY : "=v"(result) : TPL_OPERANDS : TPL_CLOBBERS);
-  output[sample] = result;
+  output[sample] = leaf(cached[0], cached[1], cached[2], cached[3], cached[4], cached[5], cached[6],
+                        cached[7], cached[8], cached[9]);
 }
 
 }  // namespace
@@ -42,8 +51,8 @@ extern "C" const char* run(const void* bytes,
   if (auto message = jit::upload(resources, bytes, size)) {
     return message;
   }
-  collide<<<(count + 63) / 64, 64>>>(
-      device_q, count, reinterpret_cast<std::uintptr_t>(resources.code), device_output);
+  collide<<<(count + 63) / 64, 64>>>(device_q, count, reinterpret_cast<Leaf>(resources.code),
+                                     device_output);
   JIT_CHECK(hipGetLastError());
   JIT_CHECK(hipMemcpy(output, device_output, output_size, hipMemcpyDeviceToHost));
   return nullptr;

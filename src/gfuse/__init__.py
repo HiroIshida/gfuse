@@ -9,6 +9,7 @@ from gfuse._core import (
     compile,
     compile_any,
     emit_gfx1201,
+    encode_function_gfx1201,
     encode_gfx1201,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "compile",
     "compile_any",
     "emit_gfx1201",
+    "encode_function_gfx1201",
     "encode_gfx1201",
 ]

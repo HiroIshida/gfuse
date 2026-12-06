@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import gfuse
-from gfuse import amd, linalg
+from gfuse import linalg
 
 
 @pytest.fixture(scope="module")
@@ -57,11 +57,7 @@ def test_early_returns_on_gpu(gpu_runner: ct.CDLL) -> None:
     # Homogeneous waves exercise the taken branch; mixed waves keep later stages active.
     for selected in [conditions, []]:
         program = gfuse.compile_any(dag, selected)
-        assert program.register_count < 32
-        epilogue = amd.Assembler()
-        epilogue.v_mov_b32(amd.v0, amd.VReg(program.outputs[0]))
-        epilogue.s_setpc_b64(amd.s30)
-        code = gfuse.encode_gfx1201(program) + epilogue.code()
+        code = gfuse.encode_function_gfx1201(program)
         for pattern in [[sample] for sample in samples] + [samples]:
             count = 131
             pairs = [pattern[i % len(pattern)] for i in range(count)]
@@ -104,11 +100,7 @@ def test_linalg_rotation_order_and_matrix_convention(gpu_runner: ct.CDLL) -> Non
     result = (ct.c_uint32 * count)()
     for component, value in enumerate(outputs):
         program = gfuse.compile(dag, [value])
-        assert program.register_count < 32
-        epilogue = amd.Assembler()
-        epilogue.v_mov_b32(amd.v0, amd.VReg(program.outputs[0]))
-        epilogue.s_setpc_b64(amd.s30)
-        code = gfuse.encode_gfx1201(program) + epilogue.code()
+        code = gfuse.encode_function_gfx1201(program)
         error = gpu_runner.run_predicate(
             ct.create_string_buffer(code), len(code), xs, ys, result, count, 0xFFFFFFFF
         )
