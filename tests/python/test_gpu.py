@@ -1,18 +1,20 @@
 import ctypes as ct
 import math
+import struct
 import subprocess
 from pathlib import Path
 
 import pytest
 
 import gfuse
-from gfuse import amd
+from gfuse import amd, linalg
 
 
-def test_early_returns_on_gpu(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+@pytest.fixture(scope="module")
+def gpu_runner(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> ct.CDLL:
     if not request.config.getoption("--run-gpu"):
         pytest.skip("requires --run-gpu and a gfx1201 GPU")
-    library = tmp_path / "predicate.so"
+    library = tmp_path_factory.mktemp("gpu") / "predicate.so"
     subprocess.run(
         [
             "/opt/rocm/bin/hipcc",
@@ -40,7 +42,10 @@ def test_early_returns_on_gpu(tmp_path: Path, request: pytest.FixtureRequest) ->
         ct.c_uint32,
     ]
     runner.run_predicate.restype = ct.c_char_p
+    return runner
 
+
+def test_early_returns_on_gpu(gpu_runner: ct.CDLL) -> None:
     dag = gfuse.Dag()
     x, y = dag.input(), dag.input()
     square = dag.mul(x, x)
@@ -64,7 +69,7 @@ def test_early_returns_on_gpu(tmp_path: Path, request: pytest.FixtureRequest) ->
             ys = (ct.c_float * count)(*(b for _, b in pairs))
             output = (ct.c_uint32 * count)()
             for mask in [0xFFFFFFFF, 0xAAAAAAAA, 0x80000001, 0]:
-                error = runner.run_predicate(
+                error = gpu_runner.run_predicate(
                     ct.create_string_buffer(code), len(code), xs, ys, output, count, mask
                 )
                 assert error is None, error
@@ -75,3 +80,41 @@ def test_early_returns_on_gpu(tmp_path: Path, request: pytest.FixtureRequest) ->
                     for i, (a, b) in enumerate(pairs)
                 ]
                 assert list(output) == expected, (pattern, mask, bool(selected))
+
+
+def test_linalg_rotation_order_and_matrix_convention(gpu_runner: ct.CDLL) -> None:
+    dag = gfuse.Dag()
+    cosine, sine = dag.input(), dag.input()
+    zero, half = dag.constant(0), dag.constant(math.sqrt(0.5))
+    q = linalg.quaternion_mul(dag, (half, zero, zero, half), (zero, zero, sine, cosine))
+    v = (dag.constant(1), dag.constant(2), dag.constant(3))
+    outputs = (
+        *linalg.quaternion_rotate(dag, q, v),
+        *linalg.matvec(dag, linalg.quaternion_matrix(dag, q), v),
+        *linalg.cross(dag, v, (dag.constant(4), dag.constant(5), dag.constant(6))),
+    )
+    angles = [-2.7, -math.pi / 2, 0, 0.4, math.pi / 2, math.pi]
+    expected = []
+    for angle in angles:
+        rotated = (math.cos(angle) - 2 * math.sin(angle), -3, math.sin(angle) + 2 * math.cos(angle))
+        expected.append((*rotated, *rotated, -3, 6, -3))
+    count = len(angles)
+    xs = (ct.c_float * count)(*(math.cos(angle / 2) for angle in angles))
+    ys = (ct.c_float * count)(*(math.sin(angle / 2) for angle in angles))
+    result = (ct.c_uint32 * count)()
+    for component, value in enumerate(outputs):
+        program = gfuse.compile(dag, [value])
+        assert program.register_count < 32
+        epilogue = amd.Assembler()
+        epilogue.v_mov_b32(amd.v0, amd.VReg(program.outputs[0]))
+        epilogue.s_setpc_b64(amd.s30)
+        code = gfuse.encode_gfx1201(program) + epilogue.code()
+        error = gpu_runner.run_predicate(
+            ct.create_string_buffer(code), len(code), xs, ys, result, count, 0xFFFFFFFF
+        )
+        assert error is None, error
+        # The shared harness returns the raw v0 bits plus a post-call sentinel.
+        actual = [
+            struct.unpack("<f", struct.pack("<I", (bits - 10) & 0xFFFFFFFF))[0] for bits in result
+        ]
+        assert actual == pytest.approx([row[component] for row in expected], abs=4e-6)

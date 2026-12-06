@@ -1,0 +1,50 @@
+#include "jit.hpp"
+
+#include <cstdint>
+
+namespace {
+
+__global__ void collide(const float* configurations,
+                        unsigned count,
+                        std::uintptr_t address,
+                        std::uint32_t* output) {
+  unsigned sample = blockIdx.x * blockDim.x + threadIdx.x;
+  if (sample >= count) {
+    return;
+  }
+  asm volatile("s_icache_inv" ::: "memory");
+  const float* q = configurations + sample * 5;
+  float cached[10];
+  for (int i = 0; i < 5; ++i) {
+    cached[2 * i] = __cosf(q[i] * 0.5f);
+    cached[2 * i + 1] = __sinf(q[i] * 0.5f);
+  }
+  std::uint32_t result;
+  asm volatile(TPL_ASSEMBLY : "=v"(result) : TPL_OPERANDS : TPL_CLOBBERS);
+  output[sample] = result;
+}
+
+}  // namespace
+
+extern "C" const char* run(const void* bytes,
+                           std::size_t size,
+                           const float* configurations,
+                           unsigned count,
+                           std::uint32_t* output) {
+  jit::Resources resources;
+  JIT_CHECK(hipSetDevice(0));
+  const auto input_size = count * 5 * sizeof(float);
+  const auto output_size = count * sizeof(std::uint32_t);
+  JIT_CHECK(hipMalloc(&resources.output, input_size + output_size));
+  auto device_q = static_cast<float*>(resources.output);
+  auto device_output = reinterpret_cast<std::uint32_t*>(device_q + count * 5);
+  JIT_CHECK(hipMemcpy(device_q, configurations, input_size, hipMemcpyHostToDevice));
+  if (auto message = jit::upload(resources, bytes, size)) {
+    return message;
+  }
+  collide<<<(count + 63) / 64, 64>>>(
+      device_q, count, reinterpret_cast<std::uintptr_t>(resources.code), device_output);
+  JIT_CHECK(hipGetLastError());
+  JIT_CHECK(hipMemcpy(output, device_output, output_size, hipMemcpyDeviceToHost));
+  return nullptr;
+}
