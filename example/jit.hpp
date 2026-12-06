@@ -3,6 +3,10 @@
 #include <hip/hip_runtime.h>
 #include <hsa/hsa_ext_amd.h>
 
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
 namespace jit {
 
 struct Resources {
@@ -60,9 +64,19 @@ inline const char* upload(Resources& resources, const void* bytes, std::size_t s
     return status == HSA_STATUS_SUCCESS ? "No allocatable GPU memory pool" : error(status);
   }
 
-  JIT_CHECK(hsa_amd_memory_pool_allocate(pool, size, HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG,
+  // The instruction prefetcher runs ahead of the program counter, so the ISA requires 256 bytes
+  // of s_code_end after the last instruction; without them a program ending near a page
+  // boundary can fault on the unmapped page that follows.
+  constexpr std::size_t padding = 256;
+  constexpr std::uint32_t s_code_end = 0xbf9f0000;
+  std::vector<std::uint8_t> padded(size + padding);
+  std::memcpy(padded.data(), bytes, size);
+  for (std::size_t offset = size; offset < padded.size(); offset += sizeof(s_code_end)) {
+    std::memcpy(padded.data() + offset, &s_code_end, sizeof(s_code_end));
+  }
+  JIT_CHECK(hsa_amd_memory_pool_allocate(pool, padded.size(), HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG,
                                          &resources.code));
-  JIT_CHECK(hsa_memory_copy(resources.code, bytes, size));
+  JIT_CHECK(hsa_memory_copy(resources.code, padded.data(), padded.size()));
   return nullptr;
 }
 
