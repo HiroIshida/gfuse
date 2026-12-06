@@ -78,27 +78,27 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
     }
   }
 
-  // Count the remaining uses of each value. In `values` mode, outputs get an extra use so they
-  // are never freed.
-  std::vector<std::size_t> uses(nodes_.size());
-  for (auto [op, value] : order) {
+  // Where each value is used, in order: the position in `order` of every operand occurrence. In
+  // `values` mode, outputs get an extra use past the end so they are never freed.
+  std::vector<std::vector<std::size_t>> use_positions(nodes_.size());
+  for (std::size_t position = 0; position < order.size(); ++position) {
+    auto [op, value] = order[position];
     if (op == Op::return_if) {
-      ++uses[value.id];
+      use_positions[value.id].push_back(position);
       continue;
     }
     const auto& node = nodes_[value.id];
     for (std::size_t i = 0; i < arity(node.op); ++i) {
-      ++uses[node.operands[i].id];
+      use_positions[node.operands[i].id].push_back(position);
     }
   }
   if (result == ResultKind::values) {
     for (auto output : roots) {
-      ++uses[output.id];
+      use_positions[output.id].push_back(order.size());
     }
   }
+  std::vector<std::size_t> consumed(nodes_.size());
 
-  // Register allocator: reuse the most recently freed register, else take a new one.
-  // Arguments are pinned to v0...
   std::vector<std::size_t> input_ids;
   for (std::size_t id = 0; id < nodes_.size(); ++id) {
     if (nodes_[id].op == Op::input) {
@@ -111,8 +111,17 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
   }
   Program program;
   program.register_count = input_ids.size();
-  std::vector<std::size_t> registers(nodes_.size());
+
+  // Register allocator. A value lives in a register, in a stack slot, or both. Arguments are
+  // pinned to v0... When no register is free, the live value whose next use is furthest away is
+  // evicted (stored first unless a copy already sits in a slot; values never change, so a copy
+  // stays valid), and a value needed from its slot is reloaded just before the instruction.
+  constexpr auto none = static_cast<std::size_t>(-1);
+  std::vector<std::size_t> register_of(nodes_.size(), none);  // value -> register
+  std::vector<std::size_t> slot_of(nodes_.size(), none);      // value -> spill slot
+  std::vector<std::size_t> owner(abi_vgpr_count, none);       // register -> value
   std::vector<std::size_t> free_registers;
+  std::vector<std::size_t> free_slots;
   // Untouched registers in the order they are taken: caller-saved first, since using a
   // callee-saved one costs a save and a restore. Arguments occupy the first v0..v_{n-1}.
   std::vector<std::size_t> fresh_registers;
@@ -124,28 +133,77 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
     }
   }
   std::size_t next_fresh = 0;
+  // Values the current instruction reads; they stay in registers while it is being set up.
+  std::vector<std::size_t> pinned;
+  auto next_use = [&](std::size_t id) { return use_positions[id][consumed[id]]; };
   auto allocate = [&] {
     if (!free_registers.empty()) {
       auto reg = free_registers.back();
       free_registers.pop_back();
       return reg;
     }
-    if (next_fresh == fresh_registers.size()) {
-      throw std::runtime_error("fragment needs more than 256 VGPRs; spilling is unsupported");
+    if (next_fresh < fresh_registers.size()) {
+      auto reg = fresh_registers[next_fresh++];
+      program.register_count = std::max(program.register_count, reg + 1);
+      if (is_callee_saved_vgpr(reg)) {
+        program.saved_registers.push_back(reg);
+      }
+      return reg;
     }
-    auto reg = fresh_registers[next_fresh++];
-    program.register_count = std::max(program.register_count, reg + 1);
-    if (is_callee_saved_vgpr(reg)) {
-      program.saved_registers.push_back(reg);
+    auto victim = none;
+    for (std::size_t reg = 0; reg < abi_vgpr_count; ++reg) {
+      auto id = owner[reg];
+      if (id == none || std::find(pinned.begin(), pinned.end(), id) != pinned.end()) {
+        continue;
+      }
+      if (victim == none || next_use(id) > next_use(owner[victim])) {
+        victim = reg;
+      }
+    }
+    if (victim == none) {
+      throw std::runtime_error("an instruction needs more than 256 VGPRs");
+    }
+    auto id = owner[victim];
+    if (slot_of[id] == none) {
+      if (free_slots.empty()) {
+        free_slots.push_back(program.spill_slots++);
+      }
+      slot_of[id] = free_slots.back();
+      free_slots.pop_back();
+      program.instructions.push_back({Op::spill, 0, {victim}, 0, slot_of[id]});
+    }
+    register_of[id] = none;
+    owner[victim] = none;
+    return victim;
+  };
+  // Make sure a value is in a register, reloading it from its slot if necessary.
+  auto ensure_in_register = [&](std::size_t id) {
+    if (register_of[id] == none) {
+      auto reg = allocate();
+      program.instructions.push_back({Op::reload, reg, {}, 0, slot_of[id]});
+      register_of[id] = reg;
+      owner[reg] = id;
+    }
+  };
+  // Uses a value once. Operands are consumed before dst is allocated, so dst may reuse a source
+  // register.
+  auto consume = [&](std::size_t id) {
+    auto reg = register_of[id];
+    if (++consumed[id] == use_positions[id].size()) {
+      free_registers.push_back(reg);
+      owner[reg] = none;
+      register_of[id] = none;
+      if (slot_of[id] != none) {
+        free_slots.push_back(slot_of[id]);
+        slot_of[id] = none;
+      }
     }
     return reg;
   };
-  auto consume = [&](Value value) {
-    auto reg = registers[value.id];
-    // Operands are consumed before dst is allocated, so dst may reuse a source register.
-    if (--uses[value.id] == 0) {
-      free_registers.push_back(reg);
-    }
+  auto define = [&](std::size_t id) {
+    auto reg = allocate();
+    register_of[id] = reg;
+    owner[reg] = id;
     return reg;
   };
 
@@ -153,9 +211,11 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
   // ones now keeps DFS from overwriting an input it reaches later.
   for (std::size_t i = input_ids.size(); i-- > 0;) {
     auto id = input_ids[i];
-    registers[id] = i;
     program.inputs.push_back({Value{id}, i});
-    if (!visited[id]) {
+    if (visited[id]) {
+      register_of[id] = i;
+      owner[i] = id;
+    } else {
       free_registers.push_back(i);
     }
   }
@@ -167,28 +227,42 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
   }
   for (auto [op, value] : order) {
     if (op == Op::return_if) {
-      program.instructions.push_back({Op::return_if, 0, {consume(value)}});
+      pinned = {value.id};
+      ensure_in_register(value.id);
+      program.instructions.push_back({Op::return_if, 0, {consume(value.id)}});
       continue;
     }
     const auto& node = nodes_[value.id];
     if (node.op == Op::input) {
       continue;
     }
+    pinned.clear();
+    for (std::size_t i = 0; i < arity(node.op); ++i) {
+      pinned.push_back(node.operands[i].id);
+    }
+    for (auto id : pinned) {
+      ensure_in_register(id);
+    }
     Instruction instruction{node.op, 0, {}, node.immediate};
     for (std::size_t i = 0; i < arity(node.op); ++i) {
-      instruction.src[i] = consume(node.operands[i]);
+      instruction.src[i] = consume(node.operands[i].id);
     }
-    instruction.dst = registers[value.id] = allocate();
+    instruction.dst = define(value.id);
     program.instructions.push_back(instruction);
   }
   // Report where each output ended up.
+  pinned.clear();
   if (result == ResultKind::any) {
     auto output = allocate();
     program.instructions.push_back({Op::end_any, output});
     program.outputs.push_back(output);
   } else {
     for (auto output : roots) {
-      program.outputs.push_back(registers[output.id]);
+      pinned.push_back(output.id);
+    }
+    for (auto output : roots) {
+      ensure_in_register(output.id);
+      program.outputs.push_back(register_of[output.id]);
     }
   }
   std::sort(program.saved_registers.begin(), program.saved_registers.end());

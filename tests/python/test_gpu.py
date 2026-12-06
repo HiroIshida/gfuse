@@ -40,6 +40,7 @@ def gpu_runner(tmp_path_factory: pytest.TempPathFactory, request: pytest.Fixture
         ct.POINTER(ct.c_uint32),
         ct.c_uint,
         ct.c_uint32,
+        ct.c_size_t,
     ]
     runner.run_predicate.restype = ct.c_char_p
     return runner
@@ -66,7 +67,14 @@ def test_early_returns_on_gpu(gpu_runner: ct.CDLL) -> None:
             output = (ct.c_uint32 * count)()
             for mask in [0xFFFFFFFF, 0xAAAAAAAA, 0x80000001, 0]:
                 error = gpu_runner.run_predicate(
-                    ct.create_string_buffer(code), len(code), xs, ys, output, count, mask
+                    ct.create_string_buffer(code),
+                    len(code),
+                    xs,
+                    ys,
+                    output,
+                    count,
+                    mask,
+                    program.stack_bytes,
                 )
                 assert error is None, error
                 expected = [
@@ -102,7 +110,14 @@ def test_linalg_rotation_order_and_matrix_convention(gpu_runner: ct.CDLL) -> Non
         program = gfuse.compile(dag, [value])
         code = gfuse.encode_function_gfx1201(program)
         error = gpu_runner.run_predicate(
-            ct.create_string_buffer(code), len(code), xs, ys, result, count, 0xFFFFFFFF
+            ct.create_string_buffer(code),
+            len(code),
+            xs,
+            ys,
+            result,
+            count,
+            0xFFFFFFFF,
+            program.stack_bytes,
         )
         assert error is None, error
         # The shared harness returns the raw v0 bits plus a post-call sentinel.
@@ -112,19 +127,21 @@ def test_linalg_rotation_order_and_matrix_convention(gpu_runner: ct.CDLL) -> Non
         assert actual == pytest.approx([row[component] for row in expected], abs=4e-6)
 
 
-def test_register_pressure_saves_callee_saved_on_gpu(gpu_runner: ct.CDLL) -> None:
-    # Every term stays live until the right-nested sum unwinds, so the function needs far more
-    # than the 144 caller-saved VGPRs and must save and restore callee-saved ones. The kernel keeps
-    # values across the call and checks that they survive.
+@pytest.mark.parametrize("term_count", [200, 300, 600])
+def test_register_pressure_on_gpu(gpu_runner: ct.CDLL, term_count: int) -> None:
+    # Every term stays live until the right-nested sum unwinds. 200 terms need more than the 144
+    # caller-saved VGPRs, so callee-saved ones are saved and restored; more than 256 spill to the
+    # stack. The kernel keeps values across the call and checks that they survive.
     dag = gfuse.Dag()
     x, y = dag.input(), dag.input()
-    terms = [dag.fma(x, dag.constant(float(k)), y) for k in range(200)]
+    terms = [dag.fma(x, dag.constant(float(k)), y) for k in range(term_count)]
     total = terms[-1]
     for term in reversed(terms[:-1]):
         total = dag.add(term, total)
     program = gfuse.compile(dag, [total])
     assert program.saved_registers
-    assert program.stack_bytes == 4 * len(program.saved_registers)
+    assert (program.spill_slots > 0) == (term_count > 256)
+    assert program.stack_bytes == 4 * (len(program.saved_registers) + program.spill_slots)
     code = gfuse.encode_function_gfx1201(program)
 
     samples = [(1.0, 2.0), (-3.0, 5.0), (0.0, 7.0), (2.0, -1.0)]
@@ -134,10 +151,17 @@ def test_register_pressure_saves_callee_saved_on_gpu(gpu_runner: ct.CDLL) -> Non
     ys = (ct.c_float * count)(*(b for _, b in pairs))
     output = (ct.c_uint32 * count)()
     error = gpu_runner.run_predicate(
-        ct.create_string_buffer(code), len(code), xs, ys, output, count, 0xFFFFFFFF
+        ct.create_string_buffer(code),
+        len(code),
+        xs,
+        ys,
+        output,
+        count,
+        0xFFFFFFFF,
+        program.stack_bytes,
     )
     assert error is None, error
     for i, (a, b) in enumerate(pairs):
-        total_value = sum(a * k + b for k in range(200))  # exact: small integers
+        total_value = sum(a * k + b for k in range(term_count))  # exact: small integers
         bits = struct.unpack("<I", struct.pack("<f", total_value))[0]
         assert output[i] == bits + 10, (i, hex(output[i]))

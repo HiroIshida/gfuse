@@ -11,18 +11,42 @@
 
 namespace gfuse {
 
-std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
+namespace {
+
+// Spill slot i lives at s32 + spill_base + 4 * i. A load result is not interlocked, so the first
+// instruction after loads waits for them; a reload waits for a store to its slot to finish.
+std::vector<std::uint8_t> encode_body(const Program& program, int spill_base) {
   if (program.register_count > 256) {
-    throw std::runtime_error("gfx1201 fragment exceeds 256 VGPRs; spilling is unsupported");
+    throw std::runtime_error("gfx1201 fragment exceeds 256 VGPRs");
   }
   amd::Assembler assembler;
   std::vector<std::size_t> branches;
   std::size_t exit = 0;
+  bool loads_pending = false;
+  std::vector<bool> store_pending(program.spill_slots);
   for (const auto& instruction : program.instructions) {
     auto dst = amd::VReg(instruction.dst);
     auto a = amd::VReg(instruction.src[0]);
     auto b = amd::VReg(instruction.src[1]);
+    if (loads_pending && instruction.op != Op::reload) {
+      assembler.s_wait_loadcnt(0);
+      loads_pending = false;
+    }
     switch (instruction.op) {
+      case Op::spill:
+        assembler.scratch_store_b32(amd::s32, a,
+                                    spill_base + 4 * static_cast<int>(instruction.slot));
+        store_pending[instruction.slot] = true;
+        break;
+      case Op::reload:
+        if (store_pending[instruction.slot]) {
+          assembler.s_wait_storecnt(0);
+          store_pending.assign(store_pending.size(), false);
+        }
+        assembler.scratch_load_b32(dst, amd::s32,
+                                   spill_base + 4 * static_cast<int>(instruction.slot));
+        loads_pending = true;
+        break;
       case Op::begin_any:
         assembler.s_mov_b32(amd::s4, amd::exec_lo);
         assembler.s_wait_alu({.sa_sdst = 0});
@@ -103,6 +127,9 @@ std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
         throw std::invalid_argument("expected an arithmetic instruction");
     }
   }
+  if (loads_pending) {
+    assembler.s_wait_loadcnt(0);
+  }
   auto code = assembler.code();
   for (auto branch : branches) {
     auto offset = (exit - branch - 4) / 4;
@@ -116,9 +143,16 @@ std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
   return code;
 }
 
+}  // namespace
+
+std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
+  return encode_body(program, 0);
+}
+
 std::vector<std::uint8_t> encode_function_gfx1201(const Program& program) {
   // Callee-saved registers the body writes go to the stack, which grows up from s32 (per lane,
-  // in scratch). The body's branches are relative, so putting the prologue first is safe. EXEC
+  // in scratch), followed by the spill slots. s32 moves past all of it, so the body reaches its
+  // slots below s32. The body's branches are relative, so putting the prologue first is safe. EXEC
   // is the caller's on entry and again at the end, so both sides touch the same lanes.
   amd::Assembler prologue;
   const auto stack_bytes = static_cast<int>(program.stack_bytes());
@@ -130,7 +164,8 @@ std::vector<std::uint8_t> encode_function_gfx1201(const Program& program) {
     prologue.s_add_co_i32(amd::s32, amd::s32, stack_bytes);
   }
   auto code = prologue.code();
-  auto body = encode_gfx1201(program);
+  auto body =
+      encode_body(program, static_cast<int>(4 * program.saved_registers.size()) - stack_bytes);
   code.insert(code.end(), body.begin(), body.end());
 
   // Return value i goes to v_i. This is a parallel move: outputs may share registers or sit in
@@ -191,17 +226,37 @@ std::vector<std::uint8_t> encode_function_gfx1201(const Program& program) {
 
 std::string emit_gfx1201(const Program& program) {
   if (program.register_count > 256) {
-    throw std::runtime_error("gfx1201 fragment exceeds 256 VGPRs; spilling is unsupported");
+    throw std::runtime_error("gfx1201 fragment exceeds 256 VGPRs");
   }
 
   std::ostringstream assembly;
+  bool loads_pending = false;
+  std::vector<bool> store_pending(program.spill_slots);
   for (const auto& instruction : program.instructions) {
+    if (loads_pending && instruction.op != Op::reload) {
+      assembly << "s_wait_loadcnt 0\n";
+      loads_pending = false;
+    }
     auto dst = "v" + std::to_string(instruction.dst);
     auto a = "v" + std::to_string(instruction.src[0]);
     auto b = "v" + std::to_string(instruction.src[1]);
     auto c = "v" + std::to_string(instruction.src[2]);
     const char* opcode;
     switch (instruction.op) {
+      case Op::spill:
+        assembly << "scratch_store_b32 off, " << a << ", s32 offset:" << 4 * instruction.slot
+                 << '\n';
+        store_pending[instruction.slot] = true;
+        continue;
+      case Op::reload:
+        if (store_pending[instruction.slot]) {
+          assembly << "s_wait_storecnt 0\n";
+          store_pending.assign(store_pending.size(), false);
+        }
+        assembly << "scratch_load_b32 " << dst << ", off, s32 offset:" << 4 * instruction.slot
+                 << '\n';
+        loads_pending = true;
+        continue;
       case Op::begin_any:
         assembly << "s_mov_b32 s4, exec_lo\ns_wait_alu depctr_sa_sdst(0)\n";
         continue;
@@ -279,6 +334,9 @@ std::string emit_gfx1201(const Program& program) {
       assembly << ", v" << instruction.src[2];
     }
     assembly << '\n';
+  }
+  if (loads_pending) {
+    assembly << "s_wait_loadcnt 0\n";
   }
   return assembly.str();
 }

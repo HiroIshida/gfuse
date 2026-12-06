@@ -46,9 +46,15 @@ extern "C" const char* run_predicate(const void* bytes,
                                      const float* y,
                                      std::uint32_t* output,
                                      unsigned count,
-                                     std::uint32_t mask) {
+                                     std::uint32_t mask,
+                                     std::size_t stack_bytes) {
   jit::Resources resources;
   JIT_CHECK(hipSetDevice(0));
+  // The kernel's own scratch size is fixed at compile time and knows nothing about the JIT
+  // function, so the stack it needs on top is requested at run time.
+  if (stack_bytes != 0) {
+    JIT_CHECK(hipDeviceSetLimit(hipLimitStackSize, stack_bytes));
+  }
   JIT_CHECK(hipMalloc(&resources.output, count * 3 * sizeof(float)));
   auto device_x = static_cast<float*>(resources.output);
   auto device_y = device_x + count;

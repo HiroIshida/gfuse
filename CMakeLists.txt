@@ -49,5 +49,11 @@ if(BUILD_TESTING)
             -DLLVM_OBJCOPY=${GFUSE_LLVM_OBJCOPY}
             -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assembler/compare_encoding.cmake)
+        add_test(NAME gfuse.spill_encoding COMMAND ${CMAKE_COMMAND}
+            -DTEST_PROGRAM=$<TARGET_FILE:gfuse_test>
+            -DLLVM_MC=${GFUSE_LLVM_MC}
+            -DLLVM_OBJCOPY=${GFUSE_LLVM_OBJCOPY}
+            -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/assembler/compare_spill.cmake)
     endif()
 endif()

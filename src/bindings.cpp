@@ -40,6 +40,7 @@ NB_MODULE(_core, module) {
       .def_prop_ro("outputs", [](const Program& program) { return program.outputs; })
       .def_prop_ro("saved_registers",
                    [](const Program& program) { return program.saved_registers; })
+      .def_ro("spill_slots", &Program::spill_slots)
       .def_prop_ro("stack_bytes", [](const Program& program) { return program.stack_bytes(); });
   module.def(
       "compile",

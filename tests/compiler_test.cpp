@@ -36,6 +36,7 @@ std::vector<float> run(const gfuse::Program& program,
                        std::vector<gfuse::Op>* trace = nullptr) {
   require(inputs.size() == program.inputs.size(), "wrong input count");
   std::vector<float> registers(program.register_count);
+  std::vector<float> slots(program.spill_slots);
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     registers.at(program.inputs[i].reg) = inputs[i];
   }
@@ -46,6 +47,12 @@ std::vector<float> run(const gfuse::Program& program,
     auto source = [&](std::size_t i) { return registers.at(instruction.src[i]); };
     float result;
     switch (instruction.op) {
+      case gfuse::Op::spill:
+        slots.at(instruction.slot) = source(0);
+        continue;
+      case gfuse::Op::reload:
+        registers.at(instruction.dst) = slots.at(instruction.slot);
+        continue;
       case gfuse::Op::begin_any:
         continue;
       case gfuse::Op::return_if:
@@ -276,7 +283,67 @@ void invalid_values_and_register_limit() {
               std::equal(fragment.begin(), fragment.end(), code.begin() + entry.code().size()),
           "the function should save on entry and restore before return");
 
-  rejects<std::runtime_error>([&] { pressure(300); });
+  require(large.spill_slots == 0, "200 live values fit in the registers without spilling");
+  require(run(large, std::array{1.0f}) == std::vector(2, 1.0f + 199 * 200 / 2),
+          "callee-saved registers should not change the result");
+}
+
+gfuse::Program spilled() {
+  // Every constant is live until the sums at the end, so 300 of them cannot all be in registers.
+  gfuse::Dag dag;
+  auto input = dag.input();
+  std::vector<gfuse::Value> values;
+  for (int i = 0; i < 300; ++i) {
+    values.push_back(dag.mul(input, dag.constant(static_cast<float>(i))));
+  }
+  auto total = values.back();
+  for (auto it = values.rbegin() + 1; it != values.rend(); ++it) {
+    total = dag.add(*it, total);
+  }
+  return gfuse::compile(dag, std::array{total, values[7], values[250]});
+}
+
+void spilling() {
+  auto program = spilled();
+  std::size_t spills = 0, reloads = 0;
+  for (const auto& instruction : program.instructions) {
+    spills += instruction.op == gfuse::Op::spill;
+    reloads += instruction.op == gfuse::Op::reload;
+  }
+  require(spills > 0 && reloads > 0 && program.spill_slots > 0 && program.register_count == 256,
+          "300 live values must spill");
+  require(program.stack_bytes() == 4 * (program.saved_registers.size() + program.spill_slots),
+          "the stack holds the saved registers and the spill slots");
+  auto result = run(program, std::array{2.0f});
+  require(result == std::vector{2.0f * (299 * 300 / 2), 14.0f, 500.0f},
+          "spilled values should come back unchanged");
+
+  // The function stores below s32 after the saves; the fragment stores from s32 itself.
+  auto code = gfuse::encode_function_gfx1201(program);
+  auto fragment = gfuse::encode_gfx1201(program);
+  auto text = gfuse::emit_gfx1201(program);
+  require(!code.empty() && code.size() > fragment.size() &&
+              text.find("scratch_store_b32") != std::string::npos &&
+              text.find("scratch_load_b32") != std::string::npos &&
+              text.find("s_wait_loadcnt 0") != std::string::npos,
+          "spills should be encoded with scratch accesses and waits");
+
+  // Spilling also works with early returns; values are only evicted, never lost.
+  gfuse::Dag wide;
+  auto x = wide.input();
+  std::vector<gfuse::Value> terms;
+  for (int i = 0; i < 300; ++i) {
+    terms.push_back(wide.add(x, wide.constant(static_cast<float>(i))));
+  }
+  auto sum = terms.back();
+  for (auto it = terms.rbegin() + 1; it != terms.rend(); ++it) {
+    sum = wide.add(*it, sum);
+  }
+  auto never = wide.less_equal(sum, wide.constant(-1));
+  auto always = wide.less_equal(terms[3], sum);
+  auto any = gfuse::compile_any(wide, std::array{never, always});
+  require(run(any, std::array{1.0f}) == std::vector{std::bit_cast<float>(std::uint32_t{1})},
+          "early returns should see spilled values");
 }
 
 void abi_arguments_and_returns() {
@@ -416,12 +483,22 @@ int main(int argc, char** argv) {
       std::cout << ".text\n" << gfuse::emit_gfx1201(arithmetic()) << "s_endpgm\n";
       return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--spill-assembly") {
+      std::cout << ".text\n" << gfuse::emit_gfx1201(spilled());
+      return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--spill-binary") {
+      auto code = gfuse::encode_gfx1201(spilled());
+      std::cout.write(reinterpret_cast<const char*>(code.data()), code.size());
+      return 0;
+    }
     dfs_and_live_inputs();
     shared_values_and_outputs();
     last_use_reuse();
     constants_and_passthrough();
     invalid_values_and_register_limit();
     abi_arguments_and_returns();
+    spilling();
     function_return_moves();
     collision_math();
     early_returns();

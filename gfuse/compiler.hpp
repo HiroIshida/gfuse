@@ -46,7 +46,10 @@ enum class Op {
   select_zero_inf,
   begin_any,
   return_if,
-  end_any
+  end_any,
+  // Store a register to a stack slot, or load one back.
+  spill,
+  reload
 };
 
 struct Instruction {
@@ -54,6 +57,7 @@ struct Instruction {
   std::size_t dst;
   std::array<std::size_t, 3> src{};
   float immediate = 0;
+  std::size_t slot = 0;  // spill and reload only
 };
 
 struct Input {
@@ -71,8 +75,11 @@ struct Program {
   // the caller. Registers are taken from the caller-saved ones first, so this is empty until the
   // fragment needs more than they offer.
   std::vector<std::size_t> saved_registers;
-  // Per-lane stack the function needs for those saves; the caller's scratch must cover it.
-  std::size_t stack_bytes() const { return saved_registers.size() * 4; }
+  // Stack slots used by spill and reload instructions.
+  std::size_t spill_slots = 0;
+  // Per-lane stack the function needs for the saves and the slots; the caller's scratch must
+  // cover it.
+  std::size_t stack_bytes() const { return (saved_registers.size() + spill_slots) * 4; }
 };
 
 class Dag {
@@ -110,7 +117,8 @@ class Dag {
 // the i-th one arrives in v_i. Caller-saved VGPRs are used first; once they run out the
 // callee-saved ones follow and are listed in Program::saved_registers. `outputs` lists where
 // the results live at block exit; encode_function_gfx1201 moves them to v0.. for return.
-// At most 32 inputs and outputs, and 256 VGPRs in all: values are never spilled.
+// At most 32 inputs and outputs. When all 256 VGPRs are taken, the live value used furthest in
+// the future is spilled to the stack (Op::spill, Op::reload).
 Program compile(const Dag& dag, std::span<const Value> outputs);
 
 // Evaluate conditions in order until one has nonzero bits. The single output is
