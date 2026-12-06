@@ -117,6 +117,9 @@ void Assembler::s_mov_b32(SReg dst, ScalarSource a) {
 void Assembler::s_andn2_b32(SReg dst, ScalarSource a, ScalarSource b) {
   sop2(34, dst, a, b);
 }
+void Assembler::s_add_co_i32(SReg dst, ScalarSource a, ScalarSource b) {
+  sop2(2, dst, a, b);
+}
 void Assembler::s_cbranch_execz(int offset) {
   emit({0xbfa50000 | signed_field(offset, 16)});
 }
@@ -153,6 +156,16 @@ void Assembler::global_store_b32(VReg address, VReg data, int offset) {
         address.index() | signed_field(offset, 24) << 8});
 }
 
+void Assembler::scratch_load_b32(VReg dst, SReg base, int offset) {
+  emit({0xed000000 | 20 << 14 | base.index(), dst.index(), signed_field(offset, 24) << 8});
+}
+void Assembler::scratch_store_b32(SReg base, VReg data, int offset) {
+  emit({0xed000000 | 26 << 14 | base.index(), data.index() << 23, signed_field(offset, 24) << 8});
+}
+
+void Assembler::s_wait_storecnt(unsigned count) {
+  emit({0xbfc10000 | unsigned_field(count, 16)});
+}
 void Assembler::s_wait_loadcnt(unsigned count) {
   emit({0xbfc00000 | unsigned_field(count, 16)});
 }

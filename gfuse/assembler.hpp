@@ -68,6 +68,7 @@ class Assembler {
   void s_or_b32(SReg dst, ScalarSource a, ScalarSource b);
   void s_mov_b32(SReg dst, ScalarSource a);
   void s_andn2_b32(SReg dst, ScalarSource a, ScalarSource b);
+  void s_add_co_i32(SReg dst, ScalarSource a, ScalarSource b);
   // Signed dword displacement from the instruction following the branch.
   void s_cbranch_execz(int offset);
   void s_load_b128(SReg dst, SReg base, int offset = 0);
@@ -76,7 +77,11 @@ class Assembler {
   void global_load_b96(VReg dst, VReg address, int offset = 0);
   void global_load_b128(VReg dst, VReg address, int offset = 0);
   void global_store_b32(VReg address, VReg data, int offset = 0);
+  // Per-lane scratch (stack) access at `base` + offset, with `base` an SGPR such as s32.
+  void scratch_load_b32(VReg dst, SReg base, int offset = 0);
+  void scratch_store_b32(SReg base, VReg data, int offset = 0);
   void s_wait_loadcnt(unsigned count);
+  void s_wait_storecnt(unsigned count);
   void s_wait_kmcnt(unsigned count);
   void s_wait_alu(AluWait wait = {});
   void s_delay_alu(Dependency first, Dependency second = Dependency::NONE, unsigned skip = 0);

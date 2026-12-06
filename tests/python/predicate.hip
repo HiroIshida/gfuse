@@ -18,11 +18,22 @@ __global__ void evaluate(const float* x,
   }
   asm volatile("s_icache_inv" ::: "memory");
   // The JIT-compiled callee is invisible to hipcc's register accounting; see self_collision.
-  asm volatile("" ::: "v247");
+  asm volatile("" ::: "v255");
   std::uint32_t result = 0x12340000u + i;
+  // Values that must survive the call. The asm keeps hipcc from rematerializing them, so they sit
+  // in registers (callee-saved ones, typically) across the call that may be a JIT function.
+  std::uint32_t keep[16];
+  for (int k = 0; k < 16; ++k) {
+    asm volatile("v_mov_b32 %0, %1" : "=v"(keep[k]) : "v"(i * 16 + k));
+  }
   if (mask & (1u << (threadIdx.x % 32))) {
     result = predicate(x[i], y[i]);
     result += 10;
+  }
+  for (int k = 0; k < 16; ++k) {
+    if (keep[k] != i * 16 + k) {
+      result = 0xdead0000u + k;
+    }
   }
   output[i] = result;
 }

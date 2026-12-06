@@ -98,7 +98,7 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
   }
 
   // Register allocator: reuse the most recently freed register, else take a new one.
-  // Arguments are pinned to v0.., and only caller-saved VGPRs are ever written.
+  // Arguments are pinned to v0...
   std::vector<std::size_t> input_ids;
   for (std::size_t id = 0; id < nodes_.size(); ++id) {
     if (nodes_[id].op == Op::input) {
@@ -113,22 +113,32 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
   program.register_count = input_ids.size();
   std::vector<std::size_t> registers(nodes_.size());
   std::vector<std::size_t> free_registers;
-  std::size_t next_register = input_ids.size();
+  // Untouched registers in the order they are taken: caller-saved first, since using a
+  // callee-saved one costs a save and a restore. Arguments occupy the first v0..v_{n-1}.
+  std::vector<std::size_t> fresh_registers;
+  for (bool callee_saved : {false, true}) {
+    for (auto reg = input_ids.size(); reg < abi_vgpr_count; ++reg) {
+      if (is_callee_saved_vgpr(reg) == callee_saved) {
+        fresh_registers.push_back(reg);
+      }
+    }
+  }
+  std::size_t next_fresh = 0;
   auto allocate = [&] {
     if (!free_registers.empty()) {
       auto reg = free_registers.back();
       free_registers.pop_back();
       return reg;
     }
-    while (is_callee_saved_vgpr(next_register)) {
-      ++next_register;
+    if (next_fresh == fresh_registers.size()) {
+      throw std::runtime_error("fragment needs more than 256 VGPRs; spilling is unsupported");
     }
-    if (next_register >= abi_vgpr_count) {
-      throw std::runtime_error(
-          "fragment exceeds the caller-saved VGPRs; saving callee-saved registers is unsupported");
+    auto reg = fresh_registers[next_fresh++];
+    program.register_count = std::max(program.register_count, reg + 1);
+    if (is_callee_saved_vgpr(reg)) {
+      program.saved_registers.push_back(reg);
     }
-    program.register_count = std::max(program.register_count, next_register + 1);
-    return next_register++;
+    return reg;
   };
   auto consume = [&](Value value) {
     auto reg = registers[value.id];
@@ -181,6 +191,7 @@ Program Dag::lower(std::span<const Value> roots, ResultKind result) const {
       program.outputs.push_back(registers[output.id]);
     }
   }
+  std::sort(program.saved_registers.begin(), program.saved_registers.end());
   return program;
 }
 

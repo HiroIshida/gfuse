@@ -117,7 +117,21 @@ std::vector<std::uint8_t> encode_gfx1201(const Program& program) {
 }
 
 std::vector<std::uint8_t> encode_function_gfx1201(const Program& program) {
-  auto code = encode_gfx1201(program);
+  // Callee-saved registers the body writes go to the stack, which grows up from s32 (per lane,
+  // in scratch). The body's branches are relative, so putting the prologue first is safe. EXEC
+  // is the caller's on entry and again at the end, so both sides touch the same lanes.
+  amd::Assembler prologue;
+  const auto stack_bytes = static_cast<int>(program.stack_bytes());
+  for (std::size_t i = 0; i < program.saved_registers.size(); ++i) {
+    prologue.scratch_store_b32(amd::s32, amd::VReg(program.saved_registers[i]),
+                               static_cast<int>(4 * i));
+  }
+  if (stack_bytes != 0) {
+    prologue.s_add_co_i32(amd::s32, amd::s32, stack_bytes);
+  }
+  auto code = prologue.code();
+  auto body = encode_gfx1201(program);
+  code.insert(code.end(), body.begin(), body.end());
 
   // Return value i goes to v_i. This is a parallel move: outputs may share registers or sit in
   // each other's destinations, so emit a move only once nothing pending still reads its target.
@@ -160,6 +174,15 @@ std::vector<std::uint8_t> encode_function_gfx1201(const Program& program) {
         move.source = spare;
       }
     }
+  }
+  // Outputs have left the callee-saved registers, so they can be restored now.
+  if (stack_bytes != 0) {
+    epilogue.s_add_co_i32(amd::s32, amd::s32, -stack_bytes);
+    for (std::size_t i = 0; i < program.saved_registers.size(); ++i) {
+      epilogue.scratch_load_b32(amd::VReg(program.saved_registers[i]), amd::s32,
+                                static_cast<int>(4 * i));
+    }
+    epilogue.s_wait_loadcnt(0);
   }
   epilogue.s_setpc_b64(amd::s30);
   code.insert(code.end(), epilogue.code().begin(), epilogue.code().end());

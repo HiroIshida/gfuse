@@ -13,7 +13,8 @@ namespace gfuse {
 //  - v40..v47, v56..v63, ..., v248..v255 (8 of every 16 from v40) are callee-saved;
 //  - all other VGPRs and the SGPRs gfuse uses (s4, vcc, scc) are caller-saved;
 //  - the return address is s[30:31].
-// Stack arguments, stack results, and saving callee-saved registers are not supported.
+// Stack arguments and stack results are not supported. A callee-saved VGPR a function writes is
+// saved to the stack (scratch, addressed from s32) on entry and restored before return.
 inline constexpr std::size_t abi_register_arguments = 32;
 inline constexpr std::size_t abi_vgpr_count = 256;
 constexpr bool is_callee_saved_vgpr(std::size_t reg) {
@@ -65,6 +66,13 @@ struct Program {
   std::vector<Input> inputs;
   std::vector<std::size_t> outputs;
   std::size_t register_count = 0;
+  // Callee-saved VGPRs the program writes, ascending. A callable function must save them on
+  // entry and restore them before return (encode_function_gfx1201 does); fragments leave that to
+  // the caller. Registers are taken from the caller-saved ones first, so this is empty until the
+  // fragment needs more than they offer.
+  std::vector<std::size_t> saved_registers;
+  // Per-lane stack the function needs for those saves; the caller's scratch must cover it.
+  std::size_t stack_bytes() const { return saved_registers.size() * 4; }
 };
 
 class Dag {
@@ -99,9 +107,10 @@ class Dag {
 
 // Follows the AMDGPU function ABI above, so the result can be called without knowing
 // how it was compiled. Every dag.input() is an argument whether or not it is used, and
-// the i-th one arrives in v_i. Only caller-saved VGPRs are written, so no registers need
-// saving. `outputs` lists where the results live at block exit; encode_function_gfx1201
-// moves them to v0.. for return. At most 32 inputs and outputs, and no spilling.
+// the i-th one arrives in v_i. Caller-saved VGPRs are used first; once they run out the
+// callee-saved ones follow and are listed in Program::saved_registers. `outputs` lists where
+// the results live at block exit; encode_function_gfx1201 moves them to v0.. for return.
+// At most 32 inputs and outputs, and 256 VGPRs in all: values are never spilled.
 Program compile(const Dag& dag, std::span<const Value> outputs);
 
 // Evaluate conditions in order until one has nonzero bits. The single output is

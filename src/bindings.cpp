@@ -37,7 +37,10 @@ NB_MODULE(_core, module) {
   nb::class_<Program>(module, "Program")
       .def_ro("register_count", &Program::register_count)
       .def_prop_ro("inputs", [](const Program& program) { return program.inputs; })
-      .def_prop_ro("outputs", [](const Program& program) { return program.outputs; });
+      .def_prop_ro("outputs", [](const Program& program) { return program.outputs; })
+      .def_prop_ro("saved_registers",
+                   [](const Program& program) { return program.saved_registers; })
+      .def_prop_ro("stack_bytes", [](const Program& program) { return program.stack_bytes(); });
   module.def(
       "compile",
       [](const Dag& dag, const std::vector<Value>& outputs) { return compile(dag, outputs); },
@@ -167,6 +170,10 @@ void bind_amd(nb::module_& module) {
       .def("global_load_b96", &Assembler::global_load_b96, "dst"_a, "address"_a, "offset"_a = 0)
       .def("global_load_b128", &Assembler::global_load_b128, "dst"_a, "address"_a, "offset"_a = 0)
       .def("global_store_b32", &Assembler::global_store_b32, "address"_a, "data"_a, "offset"_a = 0)
+      .def("scratch_load_b32", &Assembler::scratch_load_b32, "dst"_a, "base"_a, "offset"_a = 0)
+      .def("scratch_store_b32", &Assembler::scratch_store_b32, "base"_a, "data"_a, "offset"_a = 0)
+      .def("s_add_co_i32", &Assembler::s_add_co_i32, "dst"_a, "a"_a.noconvert(), "b"_a.noconvert())
+      .def("s_wait_storecnt", &Assembler::s_wait_storecnt, "count"_a)
       .def("s_wait_loadcnt", &Assembler::s_wait_loadcnt, "count"_a)
       .def("s_wait_kmcnt", &Assembler::s_wait_kmcnt, "count"_a)
       .def(

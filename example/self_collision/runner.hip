@@ -20,9 +20,9 @@ __global__ void collide(const float* configurations,
   }
   asm volatile("s_icache_inv" ::: "memory");
   // hipcc sizes this kernel's VGPR allocation from the functions it can see, and the JIT-compiled
-  // leaf is not one of them. The leaf only writes caller-saved VGPRs (up to v247), so reserve all
-  // of them; otherwise writes beyond the kernel's own registers are silently dropped.
-  asm volatile("" ::: "v247");
+  // leaf is not one of them. The leaf may write any VGPR (callee-saved ones after saving them), so
+  // reserve all of them; otherwise writes beyond the kernel's own registers are silently dropped.
+  asm volatile("" ::: "v255");
   const float* q = configurations + sample * 5;
   float cached[10];
   for (int i = 0; i < 5; ++i) {

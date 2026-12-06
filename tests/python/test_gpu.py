@@ -110,3 +110,34 @@ def test_linalg_rotation_order_and_matrix_convention(gpu_runner: ct.CDLL) -> Non
             struct.unpack("<f", struct.pack("<I", (bits - 10) & 0xFFFFFFFF))[0] for bits in result
         ]
         assert actual == pytest.approx([row[component] for row in expected], abs=4e-6)
+
+
+def test_register_pressure_saves_callee_saved_on_gpu(gpu_runner: ct.CDLL) -> None:
+    # Every term stays live until the right-nested sum unwinds, so the function needs far more
+    # than the 144 caller-saved VGPRs and must save and restore callee-saved ones. The kernel keeps
+    # values across the call and checks that they survive.
+    dag = gfuse.Dag()
+    x, y = dag.input(), dag.input()
+    terms = [dag.fma(x, dag.constant(float(k)), y) for k in range(200)]
+    total = terms[-1]
+    for term in reversed(terms[:-1]):
+        total = dag.add(term, total)
+    program = gfuse.compile(dag, [total])
+    assert program.saved_registers
+    assert program.stack_bytes == 4 * len(program.saved_registers)
+    code = gfuse.encode_function_gfx1201(program)
+
+    samples = [(1.0, 2.0), (-3.0, 5.0), (0.0, 7.0), (2.0, -1.0)]
+    count = 131
+    pairs = [samples[i % len(samples)] for i in range(count)]
+    xs = (ct.c_float * count)(*(a for a, _ in pairs))
+    ys = (ct.c_float * count)(*(b for _, b in pairs))
+    output = (ct.c_uint32 * count)()
+    error = gpu_runner.run_predicate(
+        ct.create_string_buffer(code), len(code), xs, ys, output, count, 0xFFFFFFFF
+    )
+    assert error is None, error
+    for i, (a, b) in enumerate(pairs):
+        total_value = sum(a * k + b for k in range(200))  # exact: small integers
+        bits = struct.unpack("<I", struct.pack("<f", total_value))[0]
+        assert output[i] == bits + 10, (i, hex(output[i]))

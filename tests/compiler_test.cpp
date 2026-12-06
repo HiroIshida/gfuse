@@ -231,8 +231,52 @@ void invalid_values_and_register_limit() {
     touches_callee_saved |= gfuse::is_callee_saved_vgpr(instruction.dst);
   }
   require(program.register_count > 100 && !touches_callee_saved,
-          "registers should skip the callee-saved VGPRs");
-  rejects<std::runtime_error>([&] { pressure(200); });
+          "registers should prefer the caller-saved VGPRs");
+  require(program.saved_registers.empty() && program.stack_bytes() == 0,
+          "a fragment that fits in the caller-saved VGPRs saves nothing");
+
+  // Past the caller-saved VGPRs, callee-saved ones are used and reported for saving.
+  auto large = pressure(200);
+  require(!large.saved_registers.empty() &&
+              std::is_sorted(large.saved_registers.begin(), large.saved_registers.end()) &&
+              std::all_of(large.saved_registers.begin(), large.saved_registers.end(),
+                          gfuse::is_callee_saved_vgpr) &&
+              large.stack_bytes() == 4 * large.saved_registers.size(),
+          "callee-saved registers in use should be listed in ascending order");
+  std::vector<std::size_t> written;
+  for (const auto& instruction : large.instructions) {
+    if (gfuse::is_callee_saved_vgpr(instruction.dst)) {
+      written.push_back(instruction.dst);
+    }
+  }
+  std::sort(written.begin(), written.end());
+  written.erase(std::unique(written.begin(), written.end()), written.end());
+  require(written == large.saved_registers, "exactly the written callee-saved registers are saved");
+
+  // The function stores each one on entry and reloads it, after the outputs are in v0.., before
+  // returning.
+  gfuse::amd::Assembler entry, exit;
+  for (std::size_t i = 0; i < large.saved_registers.size(); ++i) {
+    entry.scratch_store_b32(gfuse::amd::s32, gfuse::amd::VReg(large.saved_registers[i]),
+                            static_cast<int>(4 * i));
+  }
+  entry.s_add_co_i32(gfuse::amd::s32, gfuse::amd::s32, static_cast<int>(large.stack_bytes()));
+  exit.s_add_co_i32(gfuse::amd::s32, gfuse::amd::s32, -static_cast<int>(large.stack_bytes()));
+  for (std::size_t i = 0; i < large.saved_registers.size(); ++i) {
+    exit.scratch_load_b32(gfuse::amd::VReg(large.saved_registers[i]), gfuse::amd::s32,
+                          static_cast<int>(4 * i));
+  }
+  exit.s_wait_loadcnt(0);
+  exit.s_setpc_b64(gfuse::amd::s30);
+  auto code = gfuse::encode_function_gfx1201(large);
+  auto fragment = gfuse::encode_gfx1201(large);
+  require(code.size() > entry.code().size() + exit.code().size() &&
+              std::equal(entry.code().begin(), entry.code().end(), code.begin()) &&
+              std::equal(exit.code().begin(), exit.code().end(), code.end() - exit.code().size()) &&
+              std::equal(fragment.begin(), fragment.end(), code.begin() + entry.code().size()),
+          "the function should save on entry and restore before return");
+
+  rejects<std::runtime_error>([&] { pressure(300); });
 }
 
 void abi_arguments_and_returns() {
